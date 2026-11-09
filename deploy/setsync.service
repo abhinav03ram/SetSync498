@@ -1,0 +1,17 @@
+[Unit]
+Description=SetSync API
+After=network.target
+[Service]
+User=setsync
+Group=setsync
+WorkingDirectory=/opt/setsync
+EnvironmentFile=/etc/setsync.env
+ExecStart=/opt/setsync/.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/setsync
+[Install]
+WantedBy=multi-user.target
