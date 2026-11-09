@@ -1,0 +1,237 @@
+import Foundation
+
+struct User: Codable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let email: String
+    let createdAt: String
+}
+
+struct Festival: Codable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let location: String?
+    let startDate: String?
+    let endDate: String?
+}
+
+struct Stage: Codable, Identifiable, Sendable {
+    let id: String
+    let festivalId: String
+    let name: String
+    let location: String?
+}
+
+struct Artist: Codable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let spotifyId: String?
+}
+
+struct Performance: Codable, Identifiable, Sendable {
+    let id: String
+    let festivalId: String
+    let artistId: String
+    let stageId: String
+    let startTime: String
+    let endTime: String
+}
+
+struct Group: Codable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let festivalId: String
+    let creatorId: String
+    let createdAt: String
+}
+
+struct Invitation: Codable, Identifiable, Sendable {
+    let id: String
+    let groupId: String
+    let invitedUserId: String
+    let invitedBy: String
+    let status: String
+    let createdAt: String
+}
+
+struct ArtistPreference: Codable, Identifiable, Sendable {
+    let id: String
+    let groupId: String
+    let userId: String
+    let artistId: String
+    let priority: String
+}
+
+struct Schedule: Codable, Identifiable, Sendable {
+    let id: String
+    let groupId: String
+    let name: String
+    let createdBy: String
+    let createdAt: String
+    let isActive: Bool
+}
+
+struct ScheduleOption: Codable, Identifiable, Sendable {
+    let id: String
+    let groupId: String
+    let scheduleId: String?
+    let optionType: String
+    let score: Double
+    let detailsJson: String
+}
+
+struct ScheduleItem: Codable, Identifiable, Sendable {
+    let id: String
+    let scheduleId: String
+    let performanceId: String?
+    let userId: String?
+    let itemType: String
+    let startTime: String
+    let endTime: String
+}
+
+struct SchedulingConstraint: Codable, Identifiable, Sendable {
+    let id: String
+    let groupId: String
+    let userId: String?
+    let type: String
+    let parametersJson: String
+}
+
+struct Meetup: Codable, Identifiable, Sendable {
+    let id: String
+    let groupId: String
+    let location: String
+    let meetupTime: String
+    let createdBy: String
+    let status: String
+}
+
+struct GroupMember: Codable, Sendable {
+    let groupId: String
+    let userId: String
+    let joinedAt: String
+}
+struct MeetupResponse: Codable, Sendable {
+    let meetupId: String
+    let userId: String
+    let response: String
+}
+struct APIError: Codable, Error, Sendable {
+    let code: String
+    let message: String
+}
+
+struct ArtistPreferenceRequest: Codable, Sendable {
+    let priority: String
+}
+
+struct AuthResponse: Codable, Sendable {
+    let accessToken: String
+    let tokenType: String
+    let user: User
+}
+
+struct ConflictRequest: Codable, Sendable {
+    let performanceIds: [String]
+}
+
+struct ConstraintCreateRequest: Codable, Sendable {
+    let userId: String?
+    let type: String
+    let parametersJson: String
+}
+
+struct ExplanationResponse: Codable, Sendable {
+    let explanation: String
+}
+
+struct FestivalCreateRequest: Codable, Sendable {
+    let name: String
+    let location: String?
+    let startDate: String?
+    let endDate: String?
+}
+
+struct GroupCreateRequest: Codable, Sendable {
+    let name: String
+    let festivalId: String
+}
+
+struct InvitationCreateRequest: Codable, Sendable {
+    let invitedUserId: String
+}
+
+struct LoginRequest: Codable, Sendable {
+    let email: String
+    let password: String
+}
+
+struct MeetupCreateRequest: Codable, Sendable {
+    let location: String
+    let meetupTime: String
+}
+
+struct MeetupResponseRequest: Codable, Sendable {
+    let response: String
+}
+
+struct MeetupUpdateRequest: Codable, Sendable {
+    let location: String?
+    let meetupTime: String?
+    let status: String?
+}
+
+struct NaturalLanguageRequest: Codable, Sendable {
+    let text: String
+}
+
+struct ParsedConstraintResponse: Codable, Sendable {
+    let constraints: [ConstraintCreateRequest]
+    let explanation: String
+}
+
+struct PerformanceCreateRequest: Codable, Sendable {
+    let artistId: String
+    let stageId: String
+    let startTime: String
+    let endTime: String
+}
+
+struct PerformanceUpdateRequest: Codable, Sendable {
+    let artistId: String?
+    let stageId: String?
+    let startTime: String?
+    let endTime: String?
+}
+
+struct PersonalScheduleRequest: Codable, Sendable {
+    let items: [ScheduleItem]
+}
+
+struct RegistrationRequest: Codable, Sendable {
+    let name: String
+    let email: String
+    let password: String
+}
+
+struct ScheduleCreateRequest: Codable, Sendable {
+    let name: String
+}
+
+struct ScheduleGenerationResponse: Codable, Sendable {
+    let options: [ScheduleOption]
+}
+
+struct ScheduleUpdateRequest: Codable, Sendable {
+    let name: String?
+    let isActive: Bool?
+}
+
+struct SpotifyConnectResponse: Codable, Sendable {
+    let authorizationUrl: String
+}
+
+struct SpotifyImportRequest: Codable, Sendable {
+    let artistIds: [String]
+}

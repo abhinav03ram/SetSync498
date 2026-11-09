@@ -1,0 +1,116 @@
+from pydantic import BaseModel, ConfigDict, AwareDatetime
+from uuid import UUID
+from datetime import date
+from typing import Literal
+
+class Model(BaseModel):
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+class User(Model):
+    id: UUID
+    name: str
+    email: str
+    created_at: AwareDatetime
+
+class Festival(Model):
+    id: UUID
+    name: str
+    location: str | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+
+class Stage(Model):
+    id: UUID
+    festival_id: UUID
+    name: str
+    location: str | None = None
+
+class Artist(Model):
+    id: UUID
+    name: str
+    spotify_id: str | None = None
+
+class Performance(Model):
+    id: UUID
+    festival_id: UUID
+    artist_id: UUID
+    stage_id: UUID
+    start_time: AwareDatetime
+    end_time: AwareDatetime
+
+class Group(Model):
+    id: UUID
+    name: str
+    festival_id: UUID
+    creator_id: UUID
+    created_at: AwareDatetime
+
+class GroupMember(Model):
+    group_id: UUID
+    user_id: UUID
+    joined_at: AwareDatetime
+
+class Invitation(Model):
+    id: UUID
+    group_id: UUID
+    invited_user_id: UUID
+    invited_by: UUID
+    status: str
+    created_at: AwareDatetime
+
+class ArtistPreference(Model):
+    id: UUID
+    group_id: UUID
+    user_id: UUID
+    artist_id: UUID
+    priority: Literal["must_see", "interested", "skip"]
+
+class SpotifyConnection(Model):
+    user_id: UUID
+    token_data: str
+    updated_at: AwareDatetime
+
+class Schedule(Model):
+    id: UUID
+    group_id: UUID
+    name: str
+    created_by: UUID
+    created_at: AwareDatetime
+    is_active: bool
+
+class ScheduleOption(Model):
+    id: UUID
+    group_id: UUID
+    schedule_id: UUID | None = None
+    option_type: str
+    score: float
+    details_json: str
+
+class ScheduleItem(Model):
+    id: UUID
+    schedule_id: UUID
+    performance_id: UUID | None = None
+    user_id: UUID | None = None
+    item_type: str
+    start_time: AwareDatetime
+    end_time: AwareDatetime
+
+class SchedulingConstraint(Model):
+    id: UUID
+    group_id: UUID
+    user_id: UUID | None = None
+    type: str
+    parameters_json: str
+
+class Meetup(Model):
+    id: UUID
+    group_id: UUID
+    location: str
+    meetup_time: AwareDatetime
+    created_by: UUID
+    status: str
+
+class MeetupResponse(Model):
+    meetup_id: UUID
+    user_id: UUID
+    response: str

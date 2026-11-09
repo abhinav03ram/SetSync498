@@ -1,0 +1,74 @@
+from .models import *
+from pydantic import Field
+
+class RegistrationRequest(Model):
+    name: str = Field(min_length=1)
+    email: str = Field(min_length=3)
+    password: str = Field(min_length=8)
+class LoginRequest(Model):
+    email: str
+    password: str
+class AuthResponse(Model):
+    access_token: str
+    token_type: str = "bearer"
+    user: User
+class GroupCreateRequest(Model):
+    name: str
+    festival_id: UUID
+class InvitationCreateRequest(Model):
+    invited_user_id: UUID
+class FestivalCreateRequest(Model):
+    name: str
+    location: str | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+class PerformanceCreateRequest(Model):
+    artist_id: UUID
+    stage_id: UUID
+    start_time: AwareDatetime
+    end_time: AwareDatetime
+class PerformanceUpdateRequest(Model):
+    artist_id: UUID | None = None
+    stage_id: UUID | None = None
+    start_time: AwareDatetime | None = None
+    end_time: AwareDatetime | None = None
+class ArtistPreferenceRequest(Model):
+    priority: Literal["must_see", "interested", "skip"]
+class ScheduleCreateRequest(Model):
+    name: str
+class ScheduleUpdateRequest(Model):
+    name: str | None = None
+    is_active: bool | None = None
+class PersonalScheduleRequest(Model):
+    items: list[ScheduleItem]
+class NaturalLanguageRequest(Model):
+    text: str = Field(min_length=1, max_length=10000)
+class ConstraintCreateRequest(Model):
+    user_id: UUID | None = None
+    type: str
+    parameters_json: str
+class ParsedConstraintResponse(Model):
+    constraints: list[ConstraintCreateRequest]
+    explanation: str
+class ScheduleGenerationResponse(Model):
+    options: list[ScheduleOption]
+class MeetupCreateRequest(Model):
+    location: str
+    meetup_time: AwareDatetime
+class MeetupUpdateRequest(Model):
+    location: str | None = None
+    meetup_time: AwareDatetime | None = None
+    status: Literal["planned", "cancelled", "completed"] | None = None
+class MeetupResponseRequest(Model):
+    response: Literal["yes", "no", "maybe"]
+class SpotifyImportRequest(Model):
+    artist_ids: list[str]
+class SpotifyConnectResponse(Model):
+    authorization_url: str
+class ConflictRequest(Model):
+    performance_ids: list[UUID]
+class ExplanationResponse(Model):
+    explanation: str
+class APIError(Model):
+    code: str
+    message: str
