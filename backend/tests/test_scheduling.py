@@ -1,16 +1,322 @@
+"""API tests for scheduling: schedules, options, personal plans, meetups."""
+import json
+from uuid import uuid4
+
 import pytest
+
 from backend import scheduling
+from backend.database import transaction
+from backend.dependencies import current_user
+from backend.main import app
+from backend.seed import seed, uid
+
+GROUP, OTHER_GROUP = uid(50), uid(51)
+ALEX, SAM, JORDAN, DANIEL, EVE, OUTSIDER = uid(1), uid(2), uid(3), uid(4), uid(5), uid(99)  # Alex created GROUP
+NOVA_SET, ECHO_SET, LUMEN_SET, VALE_SET = uid(40), uid(41), uid(42), uid(43)
+FOREIGN_SET = uid(49)
+BASE = f"/api/v1/groups/{GROUP}"
+NOW = "2026-11-12T12:00:00+00:00"
+
+
+@pytest.fixture
+def as_user(client, db_path):
+    """Seeded DB plus a second group (Eve) and a second festival; returns a login helper."""
+    seed(db_path)
+    with transaction(db_path) as db:
+        db.execute("INSERT INTO users VALUES (?,?,?,?,?)", (EVE, "Eve", "eve@example.com", "x", NOW))
+        db.execute("INSERT INTO groups VALUES (?,?,?,?,?)", (OTHER_GROUP, "Other Crew", uid(10), EVE, NOW))
+        db.execute("INSERT INTO group_members VALUES (?,?,?)", (OTHER_GROUP, EVE, NOW))
+        db.execute("INSERT INTO festivals VALUES (?,?,?,?,?)", (uid(11), "Other fest", None, None, None))
+        db.execute("INSERT INTO stages VALUES (?,?,?,?)", (uid(25), uid(11), "Elsewhere", None))
+        db.execute("INSERT INTO performances VALUES (?,?,?,?,?,?)",
+                   (FOREIGN_SET, uid(11), uid(30), uid(25), "2026-11-12T20:00:00+00:00", "2026-11-12T21:00:00+00:00"))
+
+    def login(user_id):
+        app.dependency_overrides[current_user] = lambda: {"id": user_id}
+        return client
+
+    yield login
+    app.dependency_overrides.clear()
+
+
+def rows(db_path, sql, params=()):
+    with transaction(db_path) as db:
+        return [dict(r) for r in db.execute(sql, params)]
+
+
+def options_by_type(client):
+    response = client.post(f"{BASE}/schedule-options/generate")
+    assert response.status_code == 200, response.text
+    return {o["option_type"]: o for o in response.json()["options"]}
+
+
+def apply(client, option):
+    return client.post(f"{BASE}/schedule-options/{option['id']}/apply")
+
+
+def item(schedule_id, performance_id=None, start="14:00", end="15:00", item_type="performance", user_id=None, item_id=None):
+    return {"id": item_id or str(uuid4()), "schedule_id": schedule_id, "performance_id": performance_id, "user_id": user_id,
+            "item_type": item_type, "start_time": f"2026-11-12T{start}:00+00:00", "end_time": f"2026-11-12T{end}:00+00:00"}
+
 
 def test_routes_registered(client):
     paths = client.get("/openapi.json").json()["paths"]
     for route in scheduling.router.routes:
         assert route.path in paths
 
-def test_placeholder(client):
-    response = client.get("/api/v1/groups/00000000-0000-0000-0000-000000000050/schedules")
-    assert response.status_code == 501
-    assert set(response.json()) == {"code", "message"}
 
-@pytest.mark.skip(reason="Agent 4 must implement feature acceptance tests")
-def test_feature_acceptance_pending():
-    pass
+# ---------------------------------------------------------------- access control
+
+def test_requires_bearer_token(client, db_path):
+    seed(db_path)
+    assert client.get(f"{BASE}/schedules").status_code == 401
+
+
+def test_non_members_are_forbidden(as_user):
+    client = as_user(OUTSIDER)
+    for method, path, body in [
+        ("get", f"{BASE}/schedules", None), ("post", f"{BASE}/schedules", {"name": "x"}),
+        ("post", f"{BASE}/schedule-options/generate", None), ("get", f"{BASE}/schedule-options", None),
+        ("get", f"{BASE}/personal-schedule", None), ("patch", f"{BASE}/personal-schedule", {"items": []}),
+        ("get", f"{BASE}/meetups", None), ("post", f"{BASE}/meetups", {"location": "Gate", "meetup_time": NOW}),
+    ]:
+        response = client.request(method, path, json=body)
+        assert response.status_code == 403, (method, path)
+        assert set(response.json()) == {"code", "message"}
+
+
+# ---------------------------------------------------------------- schedules
+
+def test_create_list_get_schedule(as_user, db_path):
+    client = as_user(SAM)
+    created = client.post(f"{BASE}/schedules", json={"name": "  Saturday  "})
+    assert created.status_code == 200
+    schedule = created.json()
+    assert schedule["name"] == "Saturday" and schedule["created_by"] == SAM and schedule["is_active"] is False
+    assert schedule["group_id"] == GROUP
+    assert client.get(f"{BASE}/schedules").json() == [schedule]
+    assert client.get(f"{BASE}/schedules/{schedule['id']}").json() == schedule
+    assert rows(db_path, "SELECT name FROM schedules WHERE id=?", (schedule["id"],)) == [{"name": "Saturday"}]
+    assert client.post(f"{BASE}/schedules", json={"name": "   "}).status_code == 422
+
+
+def test_schedules_are_isolated_per_group(as_user):
+    schedule = as_user(SAM).post(f"{BASE}/schedules", json={"name": "Ours"}).json()
+    client = as_user(EVE)
+    assert client.get(f"/api/v1/groups/{OTHER_GROUP}/schedules").json() == []
+    assert client.get(f"/api/v1/groups/{OTHER_GROUP}/schedules/{schedule['id']}").status_code == 404
+    assert client.patch(f"/api/v1/groups/{OTHER_GROUP}/schedules/{schedule['id']}", json={"name": "Mine"}).status_code == 404
+    assert as_user(SAM).get(f"{BASE}/schedules/{uuid4()}").status_code == 404
+
+
+def test_schedule_update_permissions(as_user):
+    schedule = as_user(SAM).post(f"{BASE}/schedules", json={"name": "Draft"}).json()
+    url = f"{BASE}/schedules/{schedule['id']}"
+    assert as_user(SAM).patch(url, json={"name": "Sam's plan"}).json()["name"] == "Sam's plan"
+    assert as_user(JORDAN).patch(url, json={"name": "Hijack"}).status_code == 403
+    assert as_user(SAM).patch(url, json={"is_active": True}).status_code == 403
+    assert as_user(SAM).patch(url, json={"name": ""}).status_code == 422
+    activated = as_user(ALEX).patch(url, json={"name": "Final", "is_active": True}).json()
+    assert activated["name"] == "Final" and activated["is_active"] is True
+
+
+def test_only_one_active_schedule(as_user):
+    client = as_user(ALEX)
+    first = client.post(f"{BASE}/schedules", json={"name": "A"}).json()
+    second = client.post(f"{BASE}/schedules", json={"name": "B"}).json()
+    client.patch(f"{BASE}/schedules/{first['id']}", json={"is_active": True})
+    client.patch(f"{BASE}/schedules/{second['id']}", json={"is_active": True})
+    active = {s["name"]: s["is_active"] for s in client.get(f"{BASE}/schedules").json()}
+    assert active == {"A": False, "B": True}
+    client.patch(f"{BASE}/schedules/{second['id']}", json={"is_active": False})
+    assert not any(s["is_active"] for s in client.get(f"{BASE}/schedules").json())
+
+
+# ---------------------------------------------------------------- options
+
+def test_generate_uses_seed_data_and_persists(as_user, db_path):
+    client = as_user(JORDAN)
+    options = options_by_type(client)
+    # On the seed lineup Balanced and Max must-sees coincide, so only two distinct options come back.
+    assert list(options) == ["balanced", "max_together"]
+    balanced = json.loads(options["balanced"]["details_json"])
+    together = json.loads(options["max_together"]["details_json"])
+    assert balanced["same_as"] == ["max_must_sees"]
+    assert balanced["metrics"]["must_sees_covered"] == balanced["metrics"]["must_sees_total"] == 3
+    assert balanced["assignments"][JORDAN][0] == ECHO_SET
+    assert together["metrics"]["shared_ratio"] == 1.0 and together["metrics"]["must_sees_covered"] == 2
+    assert all(i["user_id"] is None for i in together["items"])
+    jordan = next(m for m in together["members"] if m["user_id"] == JORDAN)
+    assert any("Misses must-see Echo" in t for t in jordan["tradeoffs"])
+    festival_sets = {r["id"] for r in rows(db_path, "SELECT id FROM performances WHERE festival_id=?", (uid(10),))}
+    assert set(balanced["selected_performance_ids"]) <= festival_sets
+    stored = rows(db_path, "SELECT id, schedule_id FROM schedule_options WHERE group_id=?", (GROUP,))
+    assert {r["id"] for r in stored} == {o["id"] for o in options.values()} and all(r["schedule_id"] is None for r in stored)
+    assert [o["id"] for o in client.get(f"{BASE}/schedule-options").json()] == [o["id"] for o in options.values()]
+    assert as_user(EVE).get(f"/api/v1/groups/{OTHER_GROUP}/schedule-options").json() == []
+
+
+def test_generation_is_deterministic(as_user):
+    client = as_user(SAM)
+    first, second = options_by_type(client), options_by_type(client)
+    assert {k: v["details_json"] for k, v in first.items()} == {k: v["details_json"] for k, v in second.items()}
+
+
+def test_generation_reads_saved_constraints(as_user, db_path):
+    params = {"start": "2026-11-12T15:00:00+00:00", "end": "2026-11-12T16:00:00+00:00", "duration_minutes": 30, "label": "dinner"}
+    with transaction(db_path) as db:
+        db.execute("INSERT INTO scheduling_constraints VALUES (?,?,?,?,?)", (str(uuid4()), GROUP, SAM, "break", json.dumps(params)))
+    for option in options_by_type(as_user(SAM)).values():
+        details = json.loads(option["details_json"])
+        assert LUMEN_SET not in details["assignments"][SAM]
+        breaks = [i for i in details["items"] if i["item_type"] == "break"]
+        assert breaks == [{**breaks[0], "user_id": SAM, "start_time": "2026-11-12T15:00:00+00:00", "end_time": "2026-11-12T15:30:00+00:00"}]
+
+
+def test_apply_option_persists_items_and_activates(as_user, db_path):
+    options = options_by_type(as_user(SAM))
+    assert apply(as_user(SAM), options["balanced"]).status_code == 403
+    old = as_user(ALEX).post(f"{BASE}/schedules", json={"name": "Old"}).json()
+    as_user(ALEX).patch(f"{BASE}/schedules/{old['id']}", json={"is_active": True})
+
+    response = apply(as_user(ALEX), options["balanced"])
+    assert response.status_code == 200
+    schedule = response.json()
+    assert schedule["name"] == "Balanced plan" and schedule["is_active"] is True and schedule["created_by"] == ALEX
+    details = json.loads(options["balanced"]["details_json"])
+    stored = rows(db_path, "SELECT performance_id, user_id, item_type, start_time, end_time FROM schedule_items WHERE schedule_id=?", (schedule["id"],))
+    expected = [{k: i[k] for k in ("performance_id", "user_id", "item_type", "start_time", "end_time")} for i in details["items"]]
+    key = lambda r: (r["start_time"], r["user_id"] or "", r["performance_id"] or "")
+    assert sorted(stored, key=key) == sorted(expected, key=key)
+    states = {s["id"]: s["is_active"] for s in as_user(ALEX).get(f"{BASE}/schedules").json()}
+    assert states == {old["id"]: False, schedule["id"]: True}
+    assert rows(db_path, "SELECT schedule_id FROM schedule_options WHERE id=?", (options["balanced"]["id"],)) == [{"schedule_id": schedule["id"]}]
+
+    again = apply(as_user(ALEX), options["balanced"]).json()
+    assert again["id"] == schedule["id"]
+    assert len(rows(db_path, "SELECT id FROM schedule_items WHERE schedule_id=?", (schedule["id"],))) == len(expected)
+
+
+def test_apply_rejects_unknown_foreign_and_stale_options(as_user, db_path):
+    client = as_user(ALEX)
+    assert client.post(f"{BASE}/schedule-options/{uuid4()}/apply").status_code == 404
+    foreign = str(uuid4())
+    stale = str(uuid4())
+    details = {"items": [{"item_type": "performance", "performance_id": FOREIGN_SET, "user_id": None,
+                          "start_time": "2026-11-12T20:00:00+00:00", "end_time": "2026-11-12T21:00:00+00:00"}]}
+    with transaction(db_path) as db:
+        db.execute("INSERT INTO schedule_options VALUES (?,?,?,?,?,?)", (foreign, OTHER_GROUP, None, "balanced", 1, "{}"))
+        db.execute("INSERT INTO schedule_options VALUES (?,?,?,?,?,?)", (stale, GROUP, None, "balanced", 1, json.dumps(details)))
+    assert client.post(f"{BASE}/schedule-options/{foreign}/apply").status_code == 404
+    assert client.post(f"{BASE}/schedule-options/{stale}/apply").status_code == 422
+    assert rows(db_path, "SELECT id FROM schedules WHERE group_id=?", (GROUP,)) == []
+
+
+# ---------------------------------------------------------------- personal schedule
+
+def applied(as_user, option_type):
+    option = options_by_type(as_user(ALEX))[option_type]
+    return apply(as_user(ALEX), option).json(), json.loads(option["details_json"])
+
+
+def test_personal_schedule_after_apply(as_user):
+    assert as_user(JORDAN).get(f"{BASE}/personal-schedule").json() == []
+    schedule, details = applied(as_user, "balanced")
+    mine = as_user(JORDAN).get(f"{BASE}/personal-schedule").json()
+    assert [i["performance_id"] for i in mine if i["item_type"] == "performance"] == details["assignments"][JORDAN]
+    assert all(i["user_id"] in (None, JORDAN) and i["schedule_id"] == schedule["id"] for i in mine)
+
+
+def test_personal_patch_replaces_only_own_items(as_user, db_path):
+    schedule, _ = applied(as_user, "balanced")
+    before = rows(db_path, "SELECT * FROM schedule_items WHERE schedule_id=? AND (user_id IS NULL OR user_id<>?) ORDER BY id", (schedule["id"], JORDAN))
+    new_items = [item(schedule["id"], ECHO_SET), item(schedule["id"], item_type="break", start="15:00", end="15:30")]
+    response = as_user(JORDAN).patch(f"{BASE}/personal-schedule", json={"items": new_items})
+    assert response.status_code == 200, response.text
+    returned = response.json()
+    assert {i["id"] for i in returned if i["user_id"] == JORDAN} == {i["id"] for i in new_items}
+    assert rows(db_path, "SELECT id FROM schedule_items WHERE schedule_id=? AND user_id=? ORDER BY id", (schedule["id"], JORDAN)) == \
+        sorted(({"id": i["id"]} for i in new_items), key=lambda r: r["id"])
+    after = rows(db_path, "SELECT * FROM schedule_items WHERE schedule_id=? AND (user_id IS NULL OR user_id<>?) ORDER BY id", (schedule["id"], JORDAN))
+    assert after == before
+
+    # Editing an existing own item keeps its id; an empty list clears all own items.
+    edited = [{**new_items[0], "start_time": "2026-11-12T14:15:00+00:00"}]
+    assert as_user(JORDAN).patch(f"{BASE}/personal-schedule", json={"items": edited}).json()[0]["start_time"] == "2026-11-12T14:15:00Z"
+    assert as_user(JORDAN).patch(f"{BASE}/personal-schedule", json={"items": []}).status_code == 200
+    assert rows(db_path, "SELECT id FROM schedule_items WHERE user_id=?", (JORDAN,)) == []
+
+
+def test_personal_override_hides_overlapping_group_item(as_user):
+    schedule, _ = applied(as_user, "max_together")
+    assert NOVA_SET in [i["performance_id"] for i in as_user(JORDAN).get(f"{BASE}/personal-schedule").json()]
+    as_user(JORDAN).patch(f"{BASE}/personal-schedule", json={"items": [item(schedule["id"], ECHO_SET)]})
+    jordan = [i["performance_id"] for i in as_user(JORDAN).get(f"{BASE}/personal-schedule").json()]
+    assert ECHO_SET in jordan and NOVA_SET not in jordan and LUMEN_SET in jordan
+    assert NOVA_SET in [i["performance_id"] for i in as_user(SAM).get(f"{BASE}/personal-schedule").json()]
+
+
+def test_personal_patch_validation_is_atomic(as_user, db_path):
+    assert as_user(JORDAN).patch(f"{BASE}/personal-schedule", json={"items": []}).status_code == 404  # nothing active yet
+    schedule, _ = applied(as_user, "max_together")
+    sid = schedule["id"]
+    group_item = rows(db_path, "SELECT id FROM schedule_items WHERE schedule_id=? AND user_id IS NULL LIMIT 1", (sid,))[0]["id"]
+    kept = item(sid, ECHO_SET)
+    assert as_user(JORDAN).patch(f"{BASE}/personal-schedule", json={"items": [kept]}).status_code == 200
+    other = as_user(SAM).post(f"{BASE}/schedules", json={"name": "Not active"}).json()
+
+    def patch(items):
+        return as_user(JORDAN).patch(f"{BASE}/personal-schedule", json={"items": items})
+
+    overlap = patch([item(sid, ECHO_SET), item(sid, item_type="break", start="14:30", end="14:45")])
+    assert overlap.status_code == 422 and "overlap" in overlap.json()["message"]
+    assert patch([item(other["id"], ECHO_SET)]).status_code == 422                       # not the active schedule
+    assert patch([item(sid, ECHO_SET, user_id=SAM)]).status_code == 403                  # someone else's item
+    assert patch([item(sid, ECHO_SET, item_id=group_item)]).status_code == 422          # group plan item id
+    assert patch([item(sid, FOREIGN_SET, start="20:00", end="21:00")]).status_code == 422  # other festival
+    assert patch([item(sid, ECHO_SET, start="13:30", end="15:00")]).status_code == 422   # outside the set
+    assert patch([item(sid, NOVA_SET, item_type="break")]).status_code == 422            # break with a performance
+    assert patch([item(sid, None)]).status_code == 422                                   # performance without id
+    assert patch([item(sid, item_type="nap")]).status_code == 422
+    dup = item(sid, item_type="break", start="16:00", end="16:30")
+    assert patch([dup, dup]).status_code == 422
+    assert rows(db_path, "SELECT id FROM schedule_items WHERE user_id=?", (JORDAN,)) == [{"id": kept["id"]}]
+
+
+# ---------------------------------------------------------------- meetups
+
+def test_meetup_lifecycle(as_user, db_path):
+    created = as_user(SAM).post(f"{BASE}/meetups", json={"location": " Grove gate ", "meetup_time": "2026-11-12T18:00:00Z"})
+    assert created.status_code == 200
+    meetup = created.json()
+    assert meetup["location"] == "Grove gate" and meetup["status"] == "planned" and meetup["created_by"] == SAM
+    early = as_user(JORDAN).post(f"{BASE}/meetups", json={"location": "Canopy bar", "meetup_time": "2026-11-12T13:00:00+00:00"}).json()
+    assert [m["id"] for m in as_user(DANIEL).get(f"{BASE}/meetups").json()] == [early["id"], meetup["id"]]
+    url = f"{BASE}/meetups/{meetup['id']}"
+
+    assert as_user(JORDAN).patch(url, json={"location": "Elsewhere"}).status_code == 403
+    moved = as_user(SAM).patch(url, json={"meetup_time": "2026-11-12T19:00:00+00:00"}).json()
+    assert moved["meetup_time"] == "2026-11-12T19:00:00Z" and moved["location"] == "Grove gate"
+    assert as_user(ALEX).patch(url, json={"location": "Main gate"}).json()["location"] == "Main gate"  # group creator
+    assert as_user(SAM).patch(url, json={"location": " "}).status_code == 422
+    assert as_user(SAM).patch(url, json={"status": "lost"}).status_code == 422
+
+    assert as_user(JORDAN).post(f"{url}/respond", json={"response": "maybe"}).json() == {"meetup_id": meetup["id"], "user_id": JORDAN, "response": "maybe"}
+    as_user(JORDAN).post(f"{url}/respond", json={"response": "yes"})
+    as_user(DANIEL).post(f"{url}/respond", json={"response": "no"})
+    assert as_user(DANIEL).post(f"{url}/respond", json={"response": "perhaps"}).status_code == 422
+    stored = rows(db_path, "SELECT user_id, response FROM meetup_responses WHERE meetup_id=? ORDER BY user_id", (meetup["id"],))
+    assert stored == [{"user_id": JORDAN, "response": "yes"}, {"user_id": DANIEL, "response": "no"}]
+
+    assert as_user(SAM).patch(url, json={"status": "cancelled"}).json()["status"] == "cancelled"
+    assert as_user(JORDAN).post(f"{url}/respond", json={"response": "yes"}).status_code == 422
+
+
+def test_meetups_are_isolated_per_group(as_user):
+    meetup = as_user(SAM).post(f"{BASE}/meetups", json={"location": "Gate", "meetup_time": NOW}).json()
+    client = as_user(EVE)
+    other = f"/api/v1/groups/{OTHER_GROUP}/meetups"
+    assert client.get(other).json() == []
+    assert client.patch(f"{other}/{meetup['id']}", json={"status": "cancelled"}).status_code == 404
+    assert client.post(f"{other}/{meetup['id']}/respond", json={"response": "yes"}).status_code == 404
+    assert as_user(OUTSIDER).post(f"{BASE}/meetups/{meetup['id']}/respond", json={"response": "yes"}).status_code == 403

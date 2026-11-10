@@ -1,56 +1,321 @@
-from fastapi import APIRouter, HTTPException, Query
+"""Scheduling routes (Agent 4): group schedules, generated options, personal plans, meetups.
+
+Permissions
+- Any group member: list/get/create schedules, generate and list options, read and
+  replace their own personal schedule, create/list meetups, respond to meetups.
+- Schedule author or group creator: rename a schedule.
+- Group creator only: activate/deactivate a schedule and apply an option.
+- Meetup author or group creator: edit a meetup.
+
+Items in the active schedule with user_id NULL belong to the whole group; items with a
+user_id belong to that member (their part of a split plan, or their own overrides).
+The engine lives in scheduling_engine.py and is re-exported here for Agent 5.
+"""
+import json
+from datetime import datetime, timezone
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, HTTPException
+
+from .dependencies import get_db, require_creator, require_member
 from .schemas import *
+from .scheduling_engine import (  # noqa: F401  (re-exported for Agent 5)
+    DEFAULT_WALK_MINUTES,
+    ITEM_TYPES,
+    clock,
+    detect_conflicts,
+    generate_options,
+    generate_schedule_options,
+    iso,
+    load_scheduling_data,
+    parse_time,
+    score_schedule,
+    store_options,
+    suggest_replacements,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["scheduling"], responses={501: {"model": APIError}})
 
+
+# ---------------------------------------------------------------- helpers
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def load_group(db, group_id):
+    row = db.execute("SELECT * FROM groups WHERE id=?", (str(group_id),)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Group not found")
+    return row
+
+
+def is_group_creator(db, group_id, user_id):
+    return db.execute("SELECT 1 FROM groups WHERE id=? AND creator_id=?", (str(group_id), str(user_id))).fetchone() is not None
+
+
+def load_schedule(db, group_id, schedule_id):
+    row = db.execute("SELECT * FROM schedules WHERE id=? AND group_id=?", (str(schedule_id), str(group_id))).fetchone()
+    if row is None:
+        raise HTTPException(404, "Schedule not found in this group")
+    return row
+
+
+def active_schedule(db, group_id):
+    return db.execute("SELECT * FROM schedules WHERE group_id=? AND is_active=1 ORDER BY created_at LIMIT 1", (str(group_id),)).fetchone()
+
+
+def activate(db, group_id, schedule_id):
+    """Make this the group's only active schedule."""
+    db.execute("UPDATE schedules SET is_active=0 WHERE group_id=? AND id<>?", (str(group_id), str(schedule_id)))
+    db.execute("UPDATE schedules SET is_active=1 WHERE id=?", (str(schedule_id),))
+
+
+def clean_text(value, field):
+    value = (value or "").strip()
+    if not value:
+        raise HTTPException(422, f"{field} must not be blank")
+    return value
+
+
+def to_schedule(row):
+    return Schedule.model_validate(dict(row))
+
+
+def personal_items(db, schedule_id, user_id):
+    """Group-wide items plus the user's own; own items hide group items they overlap."""
+    rows = [dict(r) for r in db.execute(
+        "SELECT * FROM schedule_items WHERE schedule_id=? AND (user_id IS NULL OR user_id=?)", (schedule_id, str(user_id)))]
+    for row in rows:
+        row["_start"], row["_end"] = parse_time(row["start_time"]), parse_time(row["end_time"])
+    mine = [r for r in rows if r["user_id"] is not None]
+    visible = mine + [r for r in rows if r["user_id"] is None
+                      and not any(r["_start"] < m["_end"] and m["_start"] < r["_end"] for m in mine)]
+    visible.sort(key=lambda r: (r["_start"], r["_end"], r["id"]))
+    return [ScheduleItem.model_validate({k: v for k, v in r.items() if not k.startswith("_")}) for r in visible]
+
+
+# ---------------------------------------------------------------- schedules
+
 @router.post("/groups/{group_id}/schedules", response_model=Schedule)
-def endpoint_0(group_id: UUID, body: ScheduleCreateRequest):
-    raise HTTPException(501, "scheduling functionality is pending implementation")
+def create_schedule(group_id: UUID, body: ScheduleCreateRequest, user=Depends(require_member), db=Depends(get_db)):
+    load_group(db, group_id)
+    schedule_id = str(uuid4())
+    db.execute("INSERT INTO schedules (id, group_id, name, created_by, created_at, is_active) VALUES (?,?,?,?,?,0)",
+               (schedule_id, str(group_id), clean_text(body.name, "name"), str(user["id"]), now()))
+    return to_schedule(load_schedule(db, group_id, schedule_id))
+
 
 @router.get("/groups/{group_id}/schedules", response_model=list[Schedule])
-def endpoint_1(group_id: UUID):
-    raise HTTPException(501, "scheduling functionality is pending implementation")
+def list_schedules(group_id: UUID, user=Depends(require_member), db=Depends(get_db)):
+    rows = db.execute("SELECT * FROM schedules WHERE group_id=? ORDER BY created_at, rowid", (str(group_id),))
+    return [to_schedule(r) for r in rows]
+
 
 @router.get("/groups/{group_id}/schedules/{schedule_id}", response_model=Schedule)
-def endpoint_2(group_id: UUID, schedule_id: UUID):
-    raise HTTPException(501, "scheduling functionality is pending implementation")
+def get_schedule(group_id: UUID, schedule_id: UUID, user=Depends(require_member), db=Depends(get_db)):
+    return to_schedule(load_schedule(db, group_id, schedule_id))
+
 
 @router.patch("/groups/{group_id}/schedules/{schedule_id}", response_model=Schedule)
-def endpoint_3(group_id: UUID, schedule_id: UUID, body: ScheduleUpdateRequest):
-    raise HTTPException(501, "scheduling functionality is pending implementation")
+def update_schedule(group_id: UUID, schedule_id: UUID, body: ScheduleUpdateRequest, user=Depends(require_member), db=Depends(get_db)):
+    row = load_schedule(db, group_id, schedule_id)
+    creator = is_group_creator(db, group_id, user["id"])
+    name = None
+    if body.name is not None:
+        if not (creator or row["created_by"] == str(user["id"])):
+            raise HTTPException(403, "Only the schedule's author or the group creator can rename it")
+        name = clean_text(body.name, "name")
+    if body.is_active is not None and body.is_active != bool(row["is_active"]) and not creator:
+        raise HTTPException(403, "Only the group creator can change the active schedule")
+    if name is not None:
+        db.execute("UPDATE schedules SET name=? WHERE id=?", (name, row["id"]))
+    if body.is_active is True:
+        activate(db, group_id, row["id"])
+    elif body.is_active is False:
+        db.execute("UPDATE schedules SET is_active=0 WHERE id=?", (row["id"],))
+    return to_schedule(load_schedule(db, group_id, schedule_id))
+
+
+# ---------------------------------------------------------------- options
 
 @router.post("/groups/{group_id}/schedule-options/generate", response_model=ScheduleGenerationResponse)
-def endpoint_4(group_id: UUID):
-    raise HTTPException(501, "scheduling functionality is pending implementation")
+def generate(group_id: UUID, user=Depends(require_member), db=Depends(get_db)):
+    load_group(db, group_id)
+    options = generate_schedule_options(str(group_id), db=db)
+    store_options(db, options)
+    return ScheduleGenerationResponse(options=options)
+
 
 @router.get("/groups/{group_id}/schedule-options", response_model=list[ScheduleOption])
-def endpoint_5(group_id: UUID):
-    raise HTTPException(501, "scheduling functionality is pending implementation")
+def list_options(group_id: UUID, user=Depends(require_member), db=Depends(get_db)):
+    rows = db.execute("SELECT * FROM schedule_options WHERE group_id=? ORDER BY rowid", (str(group_id),))
+    return [ScheduleOption.model_validate(dict(r)) for r in rows]
+
+
+def option_rows(db, group, details, members):
+    """Validate an option's items against current data and return rows to insert."""
+    items = details.get("items") if isinstance(details, dict) else None
+    if not isinstance(items, list):
+        raise HTTPException(422, "Option has no items to apply")
+    rows = []
+    for item in items:
+        try:
+            kind = item["item_type"]
+            start, end = parse_time(item["start_time"]), parse_time(item["end_time"])
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(422, "Option contains an invalid item; generate options again")
+        owner = item.get("user_id")
+        performance_id = item.get("performance_id")
+        if kind not in ITEM_TYPES or end <= start:
+            raise HTTPException(422, "Option contains an invalid item; generate options again")
+        if owner is not None and str(owner) not in members:
+            raise HTTPException(422, "Option refers to someone who is no longer in the group; generate options again")
+        if kind == "performance":
+            performance = db.execute("SELECT festival_id FROM performances WHERE id=?", (str(performance_id),)).fetchone()
+            if performance is None or performance["festival_id"] != group["festival_id"]:
+                raise HTTPException(422, "Option refers to a set that no longer exists; generate options again")
+        elif performance_id is not None:
+            raise HTTPException(422, "Only performance items can reference a performance")
+        rows.append((str(performance_id) if performance_id else None, str(owner) if owner else None, kind, iso(start), iso(end)))
+    return rows
+
 
 @router.post("/groups/{group_id}/schedule-options/{option_id}/apply", response_model=Schedule)
-def endpoint_6(group_id: UUID, option_id: UUID):
-    raise HTTPException(501, "scheduling functionality is pending implementation")
+def apply_option(group_id: UUID, option_id: UUID, user=Depends(require_creator), db=Depends(get_db)):
+    group = load_group(db, group_id)
+    option = db.execute("SELECT * FROM schedule_options WHERE id=? AND group_id=?", (str(option_id), str(group_id))).fetchone()
+    if option is None:
+        raise HTTPException(404, "Schedule option not found in this group")
+    try:
+        details = json.loads(option["details_json"])
+    except ValueError:
+        raise HTTPException(422, "Option details are not valid JSON")
+    members = {r["user_id"] for r in db.execute("SELECT user_id FROM group_members WHERE group_id=?", (group["id"],))}
+    rows = option_rows(db, group, details, members)
+
+    target = None
+    if option["schedule_id"]:
+        target = db.execute("SELECT * FROM schedules WHERE id=? AND group_id=?", (option["schedule_id"], group["id"])).fetchone()
+    if target is None:
+        schedule_id = str(uuid4())
+        name = (details.get("label") if isinstance(details, dict) else None) or option["option_type"]
+        db.execute("INSERT INTO schedules (id, group_id, name, created_by, created_at, is_active) VALUES (?,?,?,?,?,0)",
+                   (schedule_id, group["id"], f"{name} plan", str(user["id"]), now()))
+    else:
+        schedule_id = target["id"]
+        db.execute("DELETE FROM schedule_items WHERE schedule_id=?", (schedule_id,))
+    db.executemany(
+        "INSERT INTO schedule_items (id, schedule_id, performance_id, user_id, item_type, start_time, end_time) VALUES (?,?,?,?,?,?,?)",
+        [(str(uuid4()), schedule_id, *row) for row in rows])
+    db.execute("UPDATE schedule_options SET schedule_id=? WHERE id=?", (schedule_id, option["id"]))
+    activate(db, group["id"], schedule_id)
+    return to_schedule(load_schedule(db, group_id, schedule_id))
+
+
+# ---------------------------------------------------------------- personal schedule
 
 @router.get("/groups/{group_id}/personal-schedule", response_model=list[ScheduleItem])
-def endpoint_7(group_id: UUID):
-    raise HTTPException(501, "scheduling functionality is pending implementation")
+def get_personal_schedule(group_id: UUID, user=Depends(require_member), db=Depends(get_db)):
+    schedule = active_schedule(db, group_id)
+    return [] if schedule is None else personal_items(db, schedule["id"], user["id"])
+
 
 @router.patch("/groups/{group_id}/personal-schedule", response_model=list[ScheduleItem])
-def endpoint_8(group_id: UUID, body: PersonalScheduleRequest):
-    raise HTTPException(501, "scheduling functionality is pending implementation")
+def replace_personal_schedule(group_id: UUID, body: PersonalScheduleRequest, user=Depends(require_member), db=Depends(get_db)):
+    """Atomically replace the caller's own items in the active schedule."""
+    group = load_group(db, group_id)
+    schedule = active_schedule(db, group_id)
+    if schedule is None:
+        raise HTTPException(404, "This group has no active schedule yet")
+    me = str(user["id"])
+    seen, rows, checks = set(), [], []
+    for item in body.items:
+        item_id = str(item.id)
+        if item_id in seen:
+            raise HTTPException(422, f"Item {item_id} appears more than once")
+        seen.add(item_id)
+        if str(item.schedule_id) != schedule["id"]:
+            raise HTTPException(422, f"Item {item_id} must belong to the group's active schedule {schedule['id']}")
+        if item.user_id is not None and str(item.user_id) != me:
+            raise HTTPException(403, "You can only edit your own schedule items")
+        if item.item_type not in ITEM_TYPES:
+            raise HTTPException(422, f"item_type must be one of {', '.join(ITEM_TYPES)}")
+        start, end = parse_time(item.start_time), parse_time(item.end_time)
+        if end <= start:
+            raise HTTPException(422, f"Item {item_id} must end after it starts")
+        existing = db.execute("SELECT schedule_id, user_id FROM schedule_items WHERE id=?", (item_id,)).fetchone()
+        if existing is not None and (existing["schedule_id"] != schedule["id"] or existing["user_id"] != me):
+            raise HTTPException(422, f"Item id {item_id} belongs to the group plan or another member; use a new id")
+        label = f"{item.item_type} {clock(start)}-{clock(end)}"
+        if item.item_type == "performance":
+            if item.performance_id is None:
+                raise HTTPException(422, f"Performance item {item_id} needs a performance_id")
+            performance = db.execute(
+                "SELECT p.festival_id, p.start_time, p.end_time, a.name FROM performances p JOIN artists a ON a.id=p.artist_id WHERE p.id=?",
+                (str(item.performance_id),)).fetchone()
+            if performance is None or performance["festival_id"] != group["festival_id"]:
+                raise HTTPException(422, f"Performance {item.performance_id} is not part of this group's festival")
+            if start < parse_time(performance["start_time"]) or end > parse_time(performance["end_time"]):
+                raise HTTPException(422, f"Item {item_id} must fall within the {performance['name']} set")
+            label = f"{performance['name']} {clock(start)}-{clock(end)}"
+        elif item.performance_id is not None:
+            raise HTTPException(422, "Only performance items can reference a performance")
+        rows.append((item_id, schedule["id"], str(item.performance_id) if item.performance_id else None, me, item.item_type, iso(start), iso(end)))
+        checks.append({"id": item_id, "label": label, "start_time": start, "end_time": end})
+    conflicts = detect_conflicts(checks, walking_minutes=0)
+    if conflicts:
+        raise HTTPException(422, "Schedule conflict: " + "; ".join(c["message"] for c in conflicts))
+    db.execute("DELETE FROM schedule_items WHERE schedule_id=? AND user_id=?", (schedule["id"], me))
+    db.executemany("INSERT INTO schedule_items (id, schedule_id, performance_id, user_id, item_type, start_time, end_time) VALUES (?,?,?,?,?,?,?)", rows)
+    return personal_items(db, schedule["id"], me)
+
+
+# ---------------------------------------------------------------- meetups
+
+def load_meetup(db, group_id, meetup_id):
+    row = db.execute("SELECT * FROM meetups WHERE id=? AND group_id=?", (str(meetup_id), str(group_id))).fetchone()
+    if row is None:
+        raise HTTPException(404, "Meetup not found in this group")
+    return row
+
 
 @router.post("/groups/{group_id}/meetups", response_model=Meetup)
-def endpoint_9(group_id: UUID, body: MeetupCreateRequest):
-    raise HTTPException(501, "scheduling functionality is pending implementation")
+def create_meetup(group_id: UUID, body: MeetupCreateRequest, user=Depends(require_member), db=Depends(get_db)):
+    load_group(db, group_id)
+    meetup_id = str(uuid4())
+    db.execute("INSERT INTO meetups (id, group_id, location, meetup_time, created_by, status) VALUES (?,?,?,?,?, 'planned')",
+               (meetup_id, str(group_id), clean_text(body.location, "location"), iso(body.meetup_time), str(user["id"])))
+    return Meetup.model_validate(dict(load_meetup(db, group_id, meetup_id)))
+
 
 @router.get("/groups/{group_id}/meetups", response_model=list[Meetup])
-def endpoint_10(group_id: UUID):
-    raise HTTPException(501, "scheduling functionality is pending implementation")
+def list_meetups(group_id: UUID, user=Depends(require_member), db=Depends(get_db)):
+    rows = [dict(r) for r in db.execute("SELECT * FROM meetups WHERE group_id=?", (str(group_id),))]
+    rows.sort(key=lambda r: (parse_time(r["meetup_time"]), r["id"]))
+    return [Meetup.model_validate(r) for r in rows]
+
 
 @router.patch("/groups/{group_id}/meetups/{meetup_id}", response_model=Meetup)
-def endpoint_11(group_id: UUID, meetup_id: UUID, body: MeetupUpdateRequest):
-    raise HTTPException(501, "scheduling functionality is pending implementation")
+def update_meetup(group_id: UUID, meetup_id: UUID, body: MeetupUpdateRequest, user=Depends(require_member), db=Depends(get_db)):
+    row = load_meetup(db, group_id, meetup_id)
+    if row["created_by"] != str(user["id"]) and not is_group_creator(db, group_id, user["id"]):
+        raise HTTPException(403, "Only the meetup's author or the group creator can edit it")
+    location = clean_text(body.location, "location") if body.location is not None else None
+    if location is not None:
+        db.execute("UPDATE meetups SET location=? WHERE id=?", (location, row["id"]))
+    if body.meetup_time is not None:
+        db.execute("UPDATE meetups SET meetup_time=? WHERE id=?", (iso(body.meetup_time), row["id"]))
+    if body.status is not None:
+        db.execute("UPDATE meetups SET status=? WHERE id=?", (body.status, row["id"]))
+    return Meetup.model_validate(dict(load_meetup(db, group_id, meetup_id)))
+
 
 @router.post("/groups/{group_id}/meetups/{meetup_id}/respond", response_model=MeetupResponse)
-def endpoint_12(group_id: UUID, meetup_id: UUID, body: MeetupResponseRequest):
-    raise HTTPException(501, "scheduling functionality is pending implementation")
+def respond_to_meetup(group_id: UUID, meetup_id: UUID, body: MeetupResponseRequest, user=Depends(require_member), db=Depends(get_db)):
+    row = load_meetup(db, group_id, meetup_id)
+    if row["status"] == "cancelled":
+        raise HTTPException(422, "This meetup was cancelled")
+    db.execute("INSERT INTO meetup_responses (meetup_id, user_id, response) VALUES (?,?,?) "
+               "ON CONFLICT(meetup_id, user_id) DO UPDATE SET response=excluded.response", (row["id"], str(user["id"]), body.response))
+    return MeetupResponse(meetup_id=row["id"], user_id=str(user["id"]), response=body.response)
