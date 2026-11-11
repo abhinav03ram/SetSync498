@@ -3,13 +3,16 @@ from backend.database import transaction
 from backend.dependencies import current_user
 from backend.seed import seed, uid
 import pytest
+from urllib.parse import parse_qs, urlparse
 
 
 @pytest.fixture(autouse=True)
 def clear_dependency_overrides(client):
     client.app.dependency_overrides.clear()
+    festivals._pending_oauth.clear()
     yield
     client.app.dependency_overrides.clear()
+    festivals._pending_oauth.clear()
 
 
 def as_user(client, user_id=1):
@@ -85,18 +88,83 @@ def test_preferences_require_artist_on_group_festival(client, db_path):
     assert client.put(f"/api/v1/groups/{uid(50)}/preferences/{uid(99)}", json={"priority": "interested"}).status_code == 422
 
 
-def test_spotify_fails_closed_and_callback_errors_are_explicit(client):
+def test_spotify_pkce_callback_state_and_encrypted_token_storage(client, db_path, monkeypatch):
+    seed(db_path)
     as_user(client)
-    assert client.get("/api/v1/spotify/connect").status_code == 503
-    assert client.get("/api/v1/spotify/artists").status_code == 503
-    assert client.post("/api/v1/spotify/import", json={"artist_ids": ["abc"]}).status_code == 503
-    assert client.get("/api/v1/spotify/callback", params={"code": "abc", "state": "bad"}).status_code == 400
-    assert client.get("/api/v1/spotify/callback", params={"error": "access_denied"}).status_code == 400
+    connect = client.get("/api/v1/spotify/connect")
+    assert connect.status_code == 200
+    query = parse_qs(urlparse(connect.json()["authorization_url"]).query)
+    assert query["client_id"] == [festivals.SPOTIFY_CLIENT_ID]
+    assert query["redirect_uri"] == [festivals.SPOTIFY_REDIRECT_URI]
+    assert query["scope"] == ["user-top-read"]
+    assert query["code_challenge_method"] == ["S256"]
+    assert len(query["code_challenge"][0]) == 43
+    state = query["state"][0]
+    monkeypatch.setattr(festivals, "_spotify_token_request", lambda payload: {"access_token": "access-secret", "refresh_token": "refresh-secret", "expires_in": 3600, "scope": "user-top-read"})
+    callback = client.get("/api/v1/spotify/callback", params={"code": "one-time-code", "state": state})
+    assert callback.status_code == 200
+    with transaction(db_path) as db:
+        saved = db.execute("SELECT token_data FROM spotify_connections WHERE user_id=?", (uid(1),)).fetchone()[0]
+    assert "access-secret" not in saved and "refresh-secret" not in saved
+    assert client.get("/api/v1/spotify/callback", params={"code": "reuse", "state": state}).status_code == 400
+
+    def api_get(path, access_token, params=None):
+        assert access_token == "access-secret"
+        if path == "/me/top/artists":
+            return {"items": [{"id": "1234567890123456789012", "name": "Example Artist"}]}
+        assert path == "/artists/1234567890123456789012"
+        return {"id": "1234567890123456789012", "name": "Example Artist"}
+
+    monkeypatch.setattr(festivals, "_spotify_api_get", api_get)
+    top = client.get("/api/v1/spotify/artists")
+    assert top.status_code == 200 and top.json()[0]["spotify_id"] == "1234567890123456789012"
+    imported = client.post("/api/v1/spotify/import", json={"artist_ids": ["1234567890123456789012"]})
+    assert imported.status_code == 200 and imported.json()[0]["name"] == "Example Artist"
+    with transaction(db_path) as db:
+        assert db.execute("SELECT count(*) FROM artists WHERE spotify_id=?", ("1234567890123456789012",)).fetchone()[0] == 1
 
 
-def test_recommendations_are_unavailable_without_spotify_data(client):
+def test_spotify_state_denial_and_missing_connection(client):
     as_user(client)
-    assert client.get("/api/v1/spotify/recommendations").status_code == 503
+    assert client.get("/api/v1/spotify/artists").status_code == 409
+    connect = client.get("/api/v1/spotify/connect").json()
+    state = parse_qs(urlparse(connect["authorization_url"]).query)["state"][0]
+    assert client.get("/api/v1/spotify/callback", params={"error": "access_denied", "state": state}).status_code == 400
+    assert client.get("/api/v1/spotify/callback", params={"code": "x", "state": state}).status_code == 400
+
+
+def test_expired_spotify_access_token_refreshes_and_persists(client, db_path, monkeypatch):
+    seed(db_path)
+    as_user(client)
+    with transaction(db_path) as db:
+        festivals._store_tokens(db, uid(1), {"access_token": "old-access", "refresh_token": "long-lived-refresh", "expires_at": 0, "scope": "user-top-read"})
+    refresh_calls = []
+
+    def refresh(payload):
+        refresh_calls.append(payload)
+        return {"access_token": "new-access", "expires_in": 3600}
+
+    monkeypatch.setattr(festivals, "_spotify_token_request", refresh)
+    monkeypatch.setattr(festivals, "_spotify_api_get", lambda path, access_token, params=None: {"items": []} if access_token == "new-access" else {})
+    response = client.get("/api/v1/spotify/artists")
+    assert response.status_code == 200 and response.json() == []
+    assert refresh_calls == [{"client_id": festivals.SPOTIFY_CLIENT_ID, "grant_type": "refresh_token", "refresh_token": "long-lived-refresh"}]
+    with transaction(db_path) as db:
+        tokens = festivals._read_tokens(db, uid(1))
+    assert tokens["access_token"] == "new-access"
+    assert tokens["refresh_token"] == "long-lived-refresh"
+
+
+def test_recommendations_match_spotify_taste_to_festival_lineup(client, db_path, monkeypatch):
+    seed(db_path)
+    as_user(client)
+    with transaction(db_path) as db:
+        festivals._store_tokens(db, uid(1), {"access_token": "access-secret", "refresh_token": "refresh-secret", "expires_at": 9999999999, "scope": "user-top-read"})
+    monkeypatch.setattr(festivals, "_spotify_api_get", lambda path, access_token, params=None: {"items": [{"id": "1111111111111111111111", "name": "Nova"}, {"id": "2222222222222222222222", "name": "Not On Lineup"}]})
+    recommendations = client.get("/api/v1/spotify/recommendations")
+    assert recommendations.status_code == 200
+    assert [artist["name"] for artist in recommendations.json()] == ["Nova"]
+    assert recommendations.json()[0]["spotify_id"] == "1111111111111111111111"
 
 
 def test_feature_routes_require_authentication(client):
