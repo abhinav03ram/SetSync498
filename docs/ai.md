@@ -36,7 +36,7 @@ Times are timezone-aware ISO-8601. Artists must perform at the group's festival;
 - No `AI_API_KEY`: demo parser (keyword matching), explanation starts with `[Demo parser: keyword matching, not AI]`.
   Supported phrases: `must see X`, `avoid X` / `skip X`, `30-minute dinner between 6 and 8 pm`, `leave by 9 pm`,
   `stay together`, `reduce walking`, `prefer the Grove stage`, `meet at Canopy at 7 pm`.
-- With `AI_API_KEY`: OpenAI-compatible chat API (`AI_BASE_URL`, default OpenAI; `AI_MODEL`, default `gpt-4o-mini`),
+- With `AI_API_KEY`: OpenAI-compatible chat API (`AI_BASE_URL`, default OpenAI; `AI_MODEL`, default `gpt-6-luna`, sent with `reasoning_effort: none`),
   20 s timeout, input ≤ 2000 chars, JSON output checked against a schema. On failure: 502, never a demo fallback.
 - Both parsers only return names and clock times; ids and timestamps come from the database.
 - Clock times use the date in the text (`2026-11-13`), else the festival's only day with sets; otherwise 422 "Ambiguous day".

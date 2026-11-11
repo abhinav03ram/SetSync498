@@ -3,7 +3,7 @@
 Configured from the environment (never sent to iOS, never logged):
     AI_API_KEY    required to enable the LLM; without it the demo parser is used
     AI_BASE_URL   default https://api.openai.com/v1 (any OpenAI-compatible API works)
-    AI_MODEL      default gpt-4o-mini
+    AI_MODEL      default gpt-6-luna (OpenAI's cheapest current model; enough for short text to JSON)
 """
 import os
 from typing import Literal
@@ -55,11 +55,12 @@ def call_chat(text):
     """Send the text to the chat API and return the raw JSON content of the answer."""
     base_url = os.getenv("AI_BASE_URL", "https://api.openai.com/v1")
     payload = {
-        "model": os.getenv("AI_MODEL", "gpt-4o-mini"),
+        "model": os.getenv("AI_MODEL", "gpt-6-luna"),
         "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": text}],
         "response_format": {"type": "json_object"},
-        "max_tokens": MAX_OUTPUT_TOKENS,
-        "temperature": 0,
+        # Pulling fields out of one sentence needs no reasoning; "none" keeps it fast and cheap.
+        "reasoning_effort": "none",
+        "max_completion_tokens": MAX_OUTPUT_TOKENS,
     }
     headers = {"Authorization": f"Bearer {os.getenv('AI_API_KEY')}"}
     try:
