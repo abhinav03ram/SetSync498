@@ -1,20 +1,97 @@
 import SwiftUI
 struct PlanView: View {
-    let repository: any SetSyncRepository
-    @State private var items: [Schedule] = []
-    @State private var error: String?
-    var body: some View {
-        NavigationStack {
-            List {
-                if let error { Text(error).foregroundStyle(.red) }
-                if items.isEmpty && error == nil { Text("No plan items yet") }
-                ForEach(items) { Text($0.name) }
-            }
-            .navigationTitle("Plan")
-            .task {
-                do { items = try await repository.schedules(groupID: "00000000-0000-0000-0000-000000000032") }
-                catch { self.error = String(describing: error) }
-            }
-        }
+    @Environment(AppStore.self) private var store
+    @State private var describe = false
+    @State private var options = false
+    @State private var editing = false
+    @State private var meetup = false
+    @State private var proposal = false
+    @State private var manual = false
+    @State private var planName = "My festival plan"
+    @State private var fixing = false
+    @AppStorage("walkingMinutes") private var walkingMinutes = 15
+    private var issues: [TimingIssue] { AppStore.issues(items: store.personalItems, performances: store.performances, walkMinutes: walkingMinutes) }
+    private var upcoming: ScheduleItem? {
+        let now = store.isDemo ? FestivalClock.date(DemoFixture.timestamp("16:40"))! : Date()
+        return store.visibleItems.first { (FestivalClock.date($0.endTime) ?? .distantPast) > now }
     }
+    var body: some View {
+        @Bindable var store = store
+        Screen {
+            FestivalHeader()
+            if store.group == nil {
+                EmptyState(symbol: "calendar.badge.plus", title: "Find your festival crew", message: "Create or join a group before building your plan.")
+                PrimaryButton(title: "Go to groups") { store.tab = 2 }
+            } else {
+                Picker("Plan scope", selection: $store.scope) { ForEach(PlanScope.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
+                if store.activeSchedule == nil {
+                    Card {
+                        EmptyState(symbol: "sparkles", title: "Your best day starts here", message: "Generate options from everyone’s preferences, or describe what you need first.")
+                        PrimaryButton(title: "Generate options", symbol: "sparkles", enabled: store.writable) { generate() }
+                        Button { describe = true } label: { Label("Describe a request", systemImage: "text.bubble") }.frame(maxWidth: .infinity).disabled(!store.writable)
+                        Button("Build manually") { manual = true }.frame(maxWidth: .infinity).disabled(!store.writable || !store.isOrganizer)
+                    }
+                } else {
+                    if store.scope == .mine && !issues.isEmpty {
+                        Card {
+                            Label("\(issues.count) timing \(issues.count == 1 ? "problem" : "problems")", systemImage: "exclamationmark.triangle").font(.headline)
+                            Text(issues.first!.overlap ? "Two full sets overlap in your plan." : "Allow more walking time between stages.").foregroundStyle(.secondary)
+                            Button("Review fixes") { fixing = true }.disabled(store.offline)
+                        }
+                    }
+                    if store.isDemo && store.demoProposal && !store.demoProposalRejected && !store.meetups.isEmpty {
+                        Card {
+                            Label("Sam proposed a meetup change", systemImage: "envelope.badge").font(.headline)
+                            Text("Review the new time and place before accepting.").font(.subheadline).foregroundStyle(.secondary)
+                            Button("Review proposal") { proposal = true }.disabled(!store.writable)
+                        }
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { planActions }
+                        VStack(alignment: .leading, spacing: 12) { planActions }
+                    }.font(.caption.weight(.medium))
+                    if store.scope == .group && store.activeSchedule?.items == nil {
+                        StatusBanner(title: "Group agenda unavailable", message: "The schedule API returned plan metadata without its items. Your personal plan is available under Mine.", symbol: "calendar.badge.exclamationmark")
+                    }
+                    Eyebrow("Next in \(store.scope == .mine ? "my plan" : "the group plan")")
+                    if let next = upcoming {
+                        NavigationLink { if let p = store.performance(next) { PerformanceDetailView(performance: p) } else { PlanningInputsView() } } label: {
+                            Card { Text(store.title(next)).font(.title2.bold()); Text(store.subtitle(next)).foregroundStyle(.secondary); Text(FestivalClock.range(next.startTime, next.endTime)).font(.headline); Label(store.attendance(next), systemImage: "person.2").font(.caption).foregroundStyle(.secondary) }
+                        }.buttonStyle(.plain)
+                    } else { Card { Text("Nothing else scheduled").font(.headline); Text("Add a performance or enjoy some free time.").font(.subheadline).foregroundStyle(.secondary) } }
+                    HStack { Eyebrow("Next meetup"); Spacer(); Button { meetup = true } label: { Image(systemName: "plus.circle") }.accessibilityLabel("Create meetup").disabled(!store.writable) }
+                    if let nextMeetup = store.meetups.filter({ $0.status == "planned" }).sorted(by: { $0.meetupTime < $1.meetupTime }).first {
+                        NavigationLink { MeetupDetailView(meetupID: nextMeetup.id) } label: { Card { ActionRow(title: "\(FestivalClock.time(nextMeetup.meetupTime)) · \(nextMeetup.location)", subtitle: store.demoProposalRejected ? "Original meetup kept" : "Shared with your group") } }.buttonStyle(.plain)
+                    } else { Card { Text("None planned").font(.headline); Text("Split up for a set? Pick a place to reunite.").font(.subheadline).foregroundStyle(.secondary); Button("Add meetup") { meetup = true }.disabled(!store.writable) } }
+                    NavigationLink { MeetupListView() } label: { Label("All group meetups", systemImage: "mappin.and.ellipse") }
+                    Eyebrow("Agenda · \(store.scope == .mine ? "my plan" : "group")")
+                    if store.visibleItems.isEmpty { Card { Text("No agenda items yet").foregroundStyle(.secondary) } }
+                    ForEach(store.visibleItems) { item in
+                        NavigationLink { if let p = store.performance(item) { PerformanceDetailView(performance: p) } else { PlanningInputsView() } } label: { Card { AgendaRow(item: item) } }.buttonStyle(.plain)
+                    }
+                    NavigationLink { PlanningInputsView() } label: { Label("Planning inputs", systemImage: "slider.horizontal.3") }
+                    NavigationLink { GroupPlansView() } label: { Label("Manage group plans", systemImage: "rectangle.stack") }
+                }
+            }
+        }.navigationTitle("Plan")
+            .sheet(isPresented: $describe) { DescribeRequestView() }
+            .sheet(isPresented: $options) { ScheduleOptionsView { options = false } }
+            .sheet(isPresented: $editing) { PersonalPlanEditor() }
+            .sheet(isPresented: $meetup) { MeetupForm() }
+            .sheet(isPresented: $proposal) { MeetupProposalView() }
+            .sheet(isPresented: $fixing) { TimingFixView(walkMinutes: walkingMinutes) }
+            .alert("Create an empty plan", isPresented: $manual) {
+                TextField("Plan name", text: $planName)
+                Button("Create") { Task { await store.perform { try await store.createSchedule(name: planName.nonempty ?? "Festival plan") } } }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("After creating the plan, use Edit to add whole performances to your own schedule.") }
+            .refreshable { if !store.offline { await store.perform { try await store.refresh() } } }
+    }
+    @ViewBuilder private var planActions: some View {
+        Button { editing = true } label: { Label("Edit mine", systemImage: "pencil") }.disabled(!store.writable)
+        Button { describe = true } label: { Label("Describe", systemImage: "sparkles") }.disabled(!store.writable)
+        Button { generate() } label: { Label("Compare", systemImage: "rectangle.split.2x1") }.disabled(!store.writable)
+        Button { do { try store.saveOffline() } catch { store.errorMessage = error.localizedDescription } } label: { Label("Save offline", systemImage: "arrow.down.circle") }.disabled(store.offline || store.busy)
+    }
+    private func generate() { Task { if await store.perform({ try await store.generate() }) { options = true } } }
 }

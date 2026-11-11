@@ -1,12 +1,208 @@
-struct MockRepository: SetSyncRepository {
-    func festivals() async throws -> [Festival] {
-        [Festival(id: "00000000-0000-0000-0000-00000000000a", name: "Electric Forest — fictional sample", location: "Demo forest", startDate: "2026-11-12", endDate: "2026-11-13")]
+import Foundation
+
+/// Stateful, explicitly selected demo service. Never used as an API error fallback.
+actor MockRepository: SetSyncRepository {
+    nonisolated let isDemo = true
+    private var tables: [String: [[String: Any]]] = DemoFixture.tables()
+    func setToken(_ token: String?) {}
+    func reset(_ scenario: DemoScenario) {
+        tables = DemoFixture.tables()
+        if scenario == .noGroup { tables["groups"] = []; tables["members"] = []; tables["schedules"] = []; tables["meetups"] = []; return }
+        if scenario == .noPlan { tables["schedules"] = []; tables["meetups"] = []; return }
+        if scenario == .walking || scenario == .overlap {
+            let indices = scenario == .walking ? [41,42,43,47] : [40,41,47]
+            var items = indices.enumerated().map { offset, index -> [String: Any] in
+                let performance = tables["performances"]!.first { $0["id"] as? String == DemoFixture.id(index) }!
+                return ["id": DemoFixture.id(200+offset), "schedule_id": DemoFixture.scheduleID, "performance_id": performance["id"]!, "user_id": DemoFixture.userID, "item_type": "performance", "start_time": performance["start_time"]!, "end_time": performance["end_time"]!]
+            }
+            if scenario == .overlap { items.append(DemoFixture.item(210, DemoFixture.scheduleID, performance: nil, start: "18:00", end: "18:30")) }
+            tables["personal-" + DemoFixture.groupID] = items
+        }
     }
-    func performances(festivalID: String) async throws -> [Performance] {
-        [Performance(id: "00000000-0000-0000-0000-000000000028", festivalId: festivalID, artistId: "00000000-0000-0000-0000-00000000001e", stageId: "00000000-0000-0000-0000-000000000014", startTime: "2026-11-12T14:00:00+00:00", endTime: "2026-11-12T15:00:00+00:00")]
+    func execute<T: Decodable & Sendable>(_ request: APIRequest) async throws -> T {
+        let result = try route(request)
+        if T.self == EmptyResponse.self { return EmptyResponse() as! T }
+        let data = try JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed])
+        return try APIClient.decoder().decode(T.self, from: data)
     }
-    func groups() async throws -> [Group] {
-        [Group(id: "00000000-0000-0000-0000-000000000032", name: "Forest Crew", festivalId: "00000000-0000-0000-0000-00000000000a", creatorId: "00000000-0000-0000-0000-000000000001", createdAt: "2026-11-12T12:00:00+00:00")]
+    private func route(_ r: APIRequest) throws -> Any {
+        let parts = r.path.split(separator: "/").map(String.init)
+        let body: [String: Any]
+        if let data = r.body { body = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:] } else { body = [:] }
+        let id = UUID().uuidString
+        let now = FestivalClock.iso(Date())
+        func fail(_ text: String) -> APIError { APIError(code: "demo", message: text) }
+        func rows(_ table: String, _ key: String, _ value: String) -> [[String: Any]] { tables[table, default: []].filter { $0[key] as? String == value } }
+        func one(_ table: String, _ key: String, _ value: String) throws -> [String: Any] {
+            guard let row = rows(table, key, value).first else { throw fail("Not found in demo") }; return row
+        }
+        if r.path == "auth/login" || r.path == "auth/register" {
+            var user = tables["users"]![0]
+            if r.path.hasSuffix("register") { user["name"] = body["name"]; user["email"] = body["email"]; tables["users"]![0] = user }
+            return ["access_token": "demo-session", "token_type": "bearer", "user": user]
+        }
+        if r.path == "users/me" { return tables["users"]![0] }
+        if r.path == "festivals" {
+            if r.method == "POST" { var row = body; row["id"] = id; tables["festivals", default: []].append(row); return row }
+            return tables["festivals"]!
+        }
+        if parts.first == "festivals", parts.count >= 2 {
+            if parts.count == 2 { return try one("festivals", "id", parts[1]) }
+            if r.method == "POST" {
+                var row = body; row["id"] = id; row["festival_id"] = parts[1]
+                row["artist_name"] = DemoFixture.artists[body["artist_id"] as? String ?? ""]
+                row["stage_name"] = DemoFixture.stages[body["stage_id"] as? String ?? ""]
+                tables["performances", default: []].append(row); return row
+            }
+            return rows("performances", "festival_id", parts[1])
+        }
+        if r.path == "performances/search" {
+            let q = r.query["q", default: ""].lowercased()
+            return tables["performances", default: []].filter { row in
+                (r.query["festival_id"] == nil || row["festival_id"] as? String == r.query["festival_id"]) && ((row["artist_name"] as? String ?? "").lowercased().contains(q) || (row["stage_name"] as? String ?? "").lowercased().contains(q))
+            }
+        }
+        if parts.first == "performances", parts.count == 2 {
+            if r.method == "DELETE" { tables["performances"]?.removeAll { $0["id"] as? String == parts[1] }; return NSNull() }
+            guard let index = tables["performances"]?.firstIndex(where: { $0["id"] as? String == parts[1] }) else { throw fail("Performance not found") }
+            tables["performances"]![index].merge(body) { _, new in new }; return tables["performances"]![index]
+        }
+        if r.path == "groups" {
+            if r.method == "POST" {
+                var row = body; row["id"] = id; row["creator_id"] = DemoFixture.userID; row["created_at"] = now
+                tables["groups", default: []].append(row)
+                tables["members", default: []].append(["group_id": id, "user_id": DemoFixture.userID, "joined_at": now, "name": "Alex"])
+                return row
+            }
+            return tables["groups"]!
+        }
+        if r.path == "invitations" { return rows("invitations", "invited_user_id", DemoFixture.userID) }
+        if parts.first == "invitations", parts.count == 3 {
+            guard let index = tables["invitations"]?.firstIndex(where: { $0["id"] as? String == parts[1] }) else { throw fail("Invitation not found") }
+            tables["invitations"]![index]["status"] = parts[2] == "accept" ? "accepted" : "rejected"
+            let row = tables["invitations"]![index]
+            if parts[2] == "accept" { tables["members", default: []].append(["group_id": row["group_id"]!, "user_id": DemoFixture.userID, "joined_at": now, "name": "Alex"]) }
+            return row
+        }
+        if parts.first == "spotify" {
+            if parts.last == "connect" { return ["authorization_url": "https://accounts.spotify.com/authorize"] }
+            if parts.last == "callback" { return ["explanation": "Demo Spotify connection ready"] }
+            return DemoFixture.artists.sorted { $0.key < $1.key }.prefix(5).map { ["id": $0.key, "name": $0.value, "spotify_id": "demo-" + $0.key.shortID] }
+        }
+        guard parts.first == "groups", parts.count >= 2 else { throw fail("Demo operation unavailable") }
+        let group = parts[1]
+        if parts.count == 2 { return try one("groups", "id", group) }
+        let area = parts[2]
+        switch area {
+        case "members":
+            if r.method == "DELETE", parts.count == 4 { tables["members"]?.removeAll { $0["group_id"] as? String == group && $0["user_id"] as? String == parts[3] }; return NSNull() }
+            return rows("members", "group_id", group)
+        case "invitations":
+            var row = body; row["id"] = id; row["group_id"] = group; row["invited_by"] = DemoFixture.userID; row["status"] = "pending"; row["created_at"] = now
+            tables["invitations", default: []].append(row); return row
+        case "preferences":
+            if parts.count == 3 { return rows("preferences", "group_id", group) }
+            tables["preferences"]?.removeAll { $0["group_id"] as? String == group && $0["user_id"] as? String == DemoFixture.userID && $0["artist_id"] as? String == parts[3] }
+            if r.method == "DELETE" { return NSNull() }
+            var row = body; row["id"] = id; row["group_id"] = group; row["user_id"] = DemoFixture.userID; row["artist_id"] = parts[3]
+            tables["preferences", default: []].append(row); return row
+        case "schedules":
+            if parts.count == 4 {
+                if r.method == "PATCH" {
+                    guard let i = tables["schedules"]?.firstIndex(where: { $0["id"] as? String == parts[3] && $0["group_id"] as? String == group }) else { throw fail("Schedule not found") }
+                    if body["is_active"] as? Bool == true {
+                        for j in tables["schedules"]!.indices where tables["schedules"]![j]["group_id"] as? String == group { tables["schedules"]![j]["is_active"] = false }
+                    }
+                    tables["schedules"]![i].merge(body) { _, new in new }
+                }
+                return try one("schedules", "id", parts[3])
+            }
+            if r.method == "POST" {
+                var row = body; row["id"] = id; row["group_id"] = group; row["created_by"] = DemoFixture.userID; row["created_at"] = now; row["is_active"] = false; row["items"] = []
+                tables["schedules", default: []].append(row); return row
+            }
+            return rows("schedules", "group_id", group)
+        case "personal-schedule":
+            let key = "personal-" + group
+            if r.method == "PATCH" { tables[key] = body["items"] as? [[String: Any]] ?? [] }
+            return tables[key, default: rows("schedules", "group_id", group).first(where: { $0["is_active"] as? Bool == true })?["items"] as? [[String: Any]] ?? []]
+        case "schedule-options":
+            if parts.last == "apply", parts.count == 5 {
+                let option = try one("options", "id", parts[3])
+                let details = try JSONSerialization.jsonObject(with: Data((option["details_json"] as! String).utf8)) as! [String: Any]
+                let schedule: [String: Any] = ["id": id, "group_id": group, "name": option["option_type"]!, "created_by": DemoFixture.userID, "created_at": now, "is_active": true, "items": details["items"] ?? []]
+                for i in tables["schedules", default: []].indices { if tables["schedules"]![i]["group_id"] as? String == group { tables["schedules"]![i]["is_active"] = false } }
+                tables["schedules", default: []].append(schedule); tables["personal-" + group] = details["items"] as? [[String: Any]]; return schedule
+            }
+            if parts.last == "generate" {
+                let options = try DemoFixture.options(group: group)
+                tables["options"] = options; return ["options": options]
+            }
+            return rows("options", "group_id", group)
+        case "constraints":
+            if r.method == "DELETE", parts.count == 4 { tables["constraints"]?.removeAll { $0["id"] as? String == parts[3] }; return NSNull() }
+            if r.method == "POST" { var row = body; row["id"] = id; row["group_id"] = group; tables["constraints", default: []].append(row); return row }
+            return rows("constraints", "group_id", group)
+        case "ai":
+            if parts.last == "parse-request" {
+                return ["constraints": [["user_id": DemoFixture.userID, "type": "break", "parameters_json": "{\"label\":\"Dinner\",\"duration_minutes\":30,\"start\":\"2026-11-14T18:00:00-05:00\",\"end\":\"2026-11-14T20:00:00-05:00\"}"]], "explanation": "Demo interpretation: 30-minute dinner between 6 and 8 pm. Review and correct these inputs before applying."]
+            }
+            if parts.last == "suggest-schedules" { let options = try DemoFixture.options(group: group); tables["options"] = options; return ["options": options] }
+            return ["explanation": "The two full sets overlap. Keep your higher-priority set and choose the later Echo performance. Walking estimates are approximate; published performance times stay unchanged."]
+        case "meetups":
+            if parts.count == 3 {
+                if r.method == "POST" { var row = body; row["id"] = id; row["group_id"] = group; row["created_by"] = DemoFixture.userID; row["status"] = "planned"; tables["meetups", default: []].append(row); return row }
+                return rows("meetups", "group_id", group)
+            }
+            if parts.last == "respond" { return ["meetup_id": parts[3], "user_id": DemoFixture.userID, "response": body["response"] ?? "yes"] }
+            guard let index = tables["meetups"]?.firstIndex(where: { $0["id"] as? String == parts[3] && $0["group_id"] as? String == group }) else { throw fail("Meetup not found") }
+            tables["meetups"]![index].merge(body) { _, new in new }; return tables["meetups"]![index]
+        default: throw fail("Demo operation unavailable")
+        }
     }
-    func schedules(groupID: String) async throws -> [Schedule] { [] }
+}
+
+enum DemoFixture {
+    static func id(_ n: Int) -> String { String(format: "00000000-0000-0000-0000-%012x", n) }
+    static let userID = id(1), festivalID = id(10), groupID = id(50), scheduleID = id(60)
+    static let artists = Dictionary(uniqueKeysWithValues: ["Nova", "Echo", "Lumen", "Vale", "Kestrel", "Harbor", "Mira Sol"].enumerated().map { (id(30 + $0.offset), $0.element) })
+    static let stages = [id(20): "Main Stage", id(21): "Grove Stage", id(22): "Forest Stage"]
+    static let people = [id(1): "Alex", id(2): "Sam", id(3): "Jordan", id(4): "Daniel"]
+    static func timestamp(_ time: String, day: String = "14") -> String { "2026-11-\(day)T\(time):00-05:00" }
+    static func planItems(schedule: String) -> [[String: Any]] {
+        [item(70, schedule, performance: id(40), start: "17:00", end: "17:45"), item(71, schedule, performance: nil, start: "18:00", end: "18:30"), item(72, schedule, performance: id(47), start: "20:45", end: "21:30")]
+    }
+    static func item(_ n: Int, _ schedule: String, performance: String?, start: String, end: String) -> [String: Any] {
+        ["id": id(n), "schedule_id": schedule, "performance_id": performance as Any? ?? NSNull(), "user_id": NSNull(), "item_type": performance == nil ? "break" : "performance", "start_time": timestamp(start), "end_time": timestamp(end)]
+    }
+    static func options(group: String) throws -> [[String: Any]] {
+        try [0,1].map { index in
+            var items = planItems(schedule: scheduleID)
+            items.append(item(73, scheduleID, performance: id(45), start: "19:00", end: "19:45"))
+            if index == 0 { var echo = item(74, scheduleID, performance: id(41), start: "17:00", end: "17:45"); echo["user_id"] = id(3); items.append(echo) }
+            let details: [String: Any] = ["items": items, "explanation": index == 0 ? "Alex and Sam see Nova. Jordan sees Echo, then rejoins for dinner. More favorites, with some time apart." : "Everyone stays together. Jordan misses Echo. More shared time, with one preference trade-off.", "together_minutes": index == 0 ? 75 : 120, "missed_must_sees": index == 0 ? [] : ["Echo · Jordan"]]
+            return ["id": id(80+index), "group_id": group, "schedule_id": NSNull(), "option_type": index == 0 ? "More individual favorites" : "More time together", "score": index == 0 ? 0.95 : 0.88, "details_json": String(data: try JSONSerialization.data(withJSONObject: details), encoding: .utf8)!]
+        }
+    }
+    static func tables() -> [String: [[String: Any]]] {
+        let now = timestamp("15:20")
+        let performanceInfo: [(Int, Int, String, String)] = [(30,20,"17:00","17:45"),(31,21,"17:00","17:45"),(32,22,"18:00","18:40"),(33,20,"18:45","19:15"),(31,21,"19:00","19:45"),(34,22,"19:00","19:45"),(35,21,"20:00","20:40"),(36,20,"20:45","21:30")]
+        let performances: [[String: Any]] = performanceInfo.enumerated().map { index, p in ["id": id(40+index), "festival_id": festivalID, "artist_id": id(p.0), "stage_id": id(p.1), "start_time": timestamp(p.2), "end_time": timestamp(p.3), "artist_name": artists[id(p.0)]!, "stage_name": stages[id(p.1)]!] }
+        return [
+            "users": people.sorted { $0.key < $1.key }.map { ["id": $0.key, "name": $0.value, "email": $0.value.lowercased()+"@example.com", "created_at": now] },
+            "festivals": [["id": festivalID, "name": "Electric Forest", "location": "Rothbury, MI · fictional sample lineup", "start_date": "2026-11-13", "end_date": "2026-11-14"]],
+            "performances": performances,
+            "groups": [["id": groupID, "name": "Forest Crew", "festival_id": festivalID, "creator_id": userID, "created_at": now]],
+            "members": people.sorted { $0.key < $1.key }.map { ["group_id": groupID, "user_id": $0.key, "joined_at": now, "name": $0.value] },
+            "preferences": [31,33,36].map { ["id": id(100+$0), "group_id": groupID, "user_id": userID, "artist_id": id($0), "priority": "must_see"] },
+            "schedules": [["id": scheduleID, "group_id": groupID, "name": "Saturday together", "created_by": userID, "created_at": now, "is_active": true, "items": planItems(schedule: scheduleID)]],
+            "meetups": [["id": id(90), "group_id": groupID, "location": "Fountain — east side", "meetup_time": timestamp("20:00"), "created_by": id(2), "status": "planned"]],
+            "invitations": [], "options": [], "constraints": []
+        ]
+    }
+}
+
+enum DemoScenario: String, CaseIterable, Identifiable, Sendable {
+    case baseline = "Shared plan", noPlan = "No plan yet", noGroup = "No groups yet", walking = "Walking problem", overlap = "Overlapping sets"
+    var id: String { rawValue }
 }
