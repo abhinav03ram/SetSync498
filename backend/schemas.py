@@ -80,3 +80,6 @@ class MeetupProposalCreateRequest(Model):
 class MeetupProposalResponseRequest(Model):
     response: Literal['accepted', 'rejected']
     note: str | None = Field(default=None, max_length=1000)
+
+class SpotifyConnectionStatus(Model):
+    connected: bool

@@ -24,7 +24,7 @@ struct LineupView: View {
             }.font(.subheadline).buttonStyle(.bordered)
             Toggle(isOn: $mustOnly) { Label("Must See (\(store.myPreferences.filter { $0.priority == "must_see" }.count))", systemImage: "star.fill") }.toggleStyle(.button).buttonStyle(.bordered)
             if store.selectedGroupID != nil {
-                Button { showSpotify = true } label: { Card { ActionRow(title: "Connect Spotify", subtitle: "Find favorites from your listening history", symbol: "music.note") } }.buttonStyle(.plain).disabled(store.offline)
+                Button { showSpotify = true } label: { Card { ActionRow(title: "Spotify artists", subtitle: "View imported artists and match festival favorites", symbol: "music.note") } }.buttonStyle(.plain).disabled(store.offline)
             }
             if let searchError { StatusBanner(title: "Search unavailable", message: searchError, symbol: "exclamationmark.triangle") }
             Eyebrow("Artists · your priority · \(artists.count)")

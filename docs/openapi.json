@@ -1232,6 +1232,36 @@
         ]
       }
     },
+    "/api/v1/spotify/imported": {
+      "get": {
+        "tags": [
+          "festivals"
+        ],
+        "summary": "Spotify Imported",
+        "operationId": "spotify_imported_api_v1_spotify_imported_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Artist"
+                  },
+                  "type": "array",
+                  "title": "Response Spotify Imported Api V1 Spotify Imported Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/spotify/import": {
       "post": {
         "tags": [
@@ -1289,17 +1319,72 @@
         ],
         "summary": "Spotify Recommendations",
         "operationId": "spotify_recommendations_api_v1_spotify_recommendations_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "festival_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Festival Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/Artist"
                   },
-                  "type": "array",
                   "title": "Response Spotify Recommendations Api V1 Spotify Recommendations Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spotify/status": {
+      "get": {
+        "tags": [
+          "festivals"
+        ],
+        "summary": "Spotify Status",
+        "operationId": "spotify_status_api_v1_spotify_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpotifyConnectionStatus"
                 }
               }
             }
@@ -4135,6 +4220,20 @@
           "authorization_url"
         ],
         "title": "SpotifyConnectResponse"
+      },
+      "SpotifyConnectionStatus": {
+        "properties": {
+          "connected": {
+            "type": "boolean",
+            "title": "Connected"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "connected"
+        ],
+        "title": "SpotifyConnectionStatus"
       },
       "SpotifyImportRequest": {
         "properties": {

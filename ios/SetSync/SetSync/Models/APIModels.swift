@@ -271,3 +271,7 @@ struct MeetupProposalResponseRequest: Codable, Sendable {
     let response: String
     let note: String?
 }
+
+struct SpotifyConnectionStatus: Codable, Sendable {
+    let connected: Bool
+}

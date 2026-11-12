@@ -85,6 +85,16 @@ actor MockRepository: SetSyncRepository {
             return row
         }
         if parts.first == "spotify" {
+            if parts.last == "imported" { return tables["spotify-imported", default: []] }
+            if parts.last == "import" {
+                let ids = body["artist_ids"] as? [String] ?? []
+                let saved = DemoFixture.artists.sorted { $0.key < $1.key }.filter { ids.contains("demo-" + $0.key.shortID) }.map { ["id": $0.key, "name": $0.value, "spotify_id": "demo-" + $0.key.shortID] }
+                var collection = tables["spotify-imported", default: []]
+                for artist in saved where !collection.contains(where: { $0["id"] as? String == artist["id"] }) { collection.append(artist) }
+                tables["spotify-imported"] = collection
+                return saved
+            }
+            if parts.last == "status" { return ["connected": true] }
             if parts.last == "connect" { return ["authorization_url": "https://accounts.spotify.com/authorize"] }
             if parts.last == "callback" { return ["explanation": "Demo Spotify connection ready"] }
             return DemoFixture.artists.sorted { $0.key < $1.key }.prefix(5).map { ["id": $0.key, "name": $0.value, "spotify_id": "demo-" + $0.key.shortID] }
