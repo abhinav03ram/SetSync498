@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import secrets
+import sqlite3
 import time
 from base64 import urlsafe_b64encode
 from datetime import datetime, timezone
@@ -221,7 +222,12 @@ def update_performance(performance_id: UUID, body: PerformanceUpdateRequest, use
 @router.delete("/performances/{performance_id}", response_model=None)
 def delete_performance(performance_id: UUID, user=Depends(current_user), db=Depends(get_db)):
     _performance(db, performance_id)
-    db.execute("DELETE FROM performances WHERE id=?", (str(performance_id),))
+    try:
+        db.execute("DELETE FROM performances WHERE id=?", (str(performance_id),))
+    except sqlite3.IntegrityError as exc:
+        if getattr(exc, "sqlite_errorname", None) != "SQLITE_CONSTRAINT_FOREIGNKEY":
+            raise
+        raise HTTPException(409, "This performance is used in saved schedules and cannot be deleted") from exc
     return None
 
 
