@@ -1,8 +1,7 @@
 struct APIRepository: SetSyncRepository {
+    let isDemo = false
     let client: APIClient
     init(client: APIClient = APIClient()) { self.client = client }
-    func festivals() async throws -> [Festival] { try await client.request("festivals") }
-    func performances(festivalID: String) async throws -> [Performance] { try await client.request("festivals/\(festivalID)/performances") }
-    func groups() async throws -> [Group] { try await client.request("groups") }
-    func schedules(groupID: String) async throws -> [Schedule] { try await client.request("groups/\(groupID)/schedules") }
+    func setToken(_ token: String?) async { await client.setToken(token) }
+    func execute<T: Decodable & Sendable>(_ request: APIRequest) async throws -> T { try await client.execute(request) }
 }

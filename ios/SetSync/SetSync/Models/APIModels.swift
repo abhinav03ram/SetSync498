@@ -29,6 +29,8 @@ struct Artist: Codable, Identifiable, Sendable {
 }
 
 struct Performance: Codable, Identifiable, Sendable {
+    var artistName: String? = nil
+    var stageName: String? = nil
     let id: String
     let festivalId: String
     let artistId: String
@@ -69,6 +71,7 @@ struct Schedule: Codable, Identifiable, Sendable {
     let createdBy: String
     let createdAt: String
     let isActive: Bool
+    var items: [ScheduleItem]? = nil
 }
 
 struct ScheduleOption: Codable, Identifiable, Sendable {
@@ -108,6 +111,7 @@ struct Meetup: Codable, Identifiable, Sendable {
 }
 
 struct GroupMember: Codable, Sendable {
+    var name: String? = nil
     let groupId: String
     let userId: String
     let joinedAt: String

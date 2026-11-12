@@ -1,0 +1,300 @@
+import Foundation
+import Observation
+import Network
+
+@MainActor @Observable
+final class AppStore {
+    let repository: any SetSyncRepository
+    var user: User?
+    var festivals: [Festival] = []
+    var groups: [Group] = []
+    var selectedGroupID: String?
+    var browsingFestivalID: String?
+    var performances: [Performance] = []
+    var members: [GroupMember] = []
+    var preferences: [ArtistPreference] = []
+    var invitations: [Invitation] = []
+    var sentInvitations: [Invitation] = []
+    var schedules: [Schedule] = []
+    var personalItems: [ScheduleItem] = []
+    var meetups: [Meetup] = []
+    var constraints: [SchedulingConstraint] = []
+    var options: [ScheduleOption] = []
+    var artistNames: [String: String] = [:]
+    var stageNames: [String: String] = [:]
+    var userNames: [String: String] = [:]
+    var errorMessage: String?
+    var notice: String?
+    var busy = false
+    var offline = false
+    var savedAt: Date?
+    var scope = PlanScope.group
+    var tab = 0
+    var demoProposal = true
+    var sheetIDs: [UUID] = []
+    var demoProposalRejected = false
+    var meetupReplies: [String: String] = [:]
+    private var started = false
+    private var authenticated = false
+    @ObservationIgnored private var monitor: NWPathMonitor?
+    private let cacheURL: URL
+
+    init(repository: any SetSyncRepository, cacheURL: URL? = nil) {
+        self.repository = repository
+        self.cacheURL = cacheURL ?? URL.applicationSupportDirectory.appendingPathComponent(repository.isDemo ? "SetSync/demo-snapshot.json" : "SetSync/api-snapshot.json")
+        if repository.isDemo { artistNames = DemoFixture.artists; stageNames = DemoFixture.stages; userNames = DemoFixture.people }
+    }
+    var isDemo: Bool { repository.isDemo }
+    var group: Group? { groups.first { $0.id == selectedGroupID } }
+    var festival: Festival? { festivals.first { $0.id == (group?.festivalId ?? browsingFestivalID) } }
+    var isOrganizer: Bool { group?.creatorId == user?.id }
+    var activeSchedule: Schedule? { schedules.first(where: \.isActive) }
+    var groupItems: [ScheduleItem] { activeSchedule?.items ?? [] }
+    var visibleItems: [ScheduleItem] { (scope == .mine ? personalItems : groupItems).sorted { FestivalClock.before($0.startTime, $1.startTime) } }
+    var days: [String] { Array(Set(performances.map { String($0.startTime.prefix(10)) })).sorted() }
+    var hasSavedCopy: Bool { FileManager.default.fileExists(atPath: cacheURL.path) }
+    var writable: Bool { !offline && !busy }
+    var myPreferences: [ArtistPreference] { preferences.filter { $0.userId == user?.id } }
+    var groupPath: String { "groups/\(selectedGroupID ?? "")" }
+    func artist(_ id: String) -> String { artistNames[id] ?? performances.first(where: { $0.artistId == id })?.artistName ?? "Artist · \(id.shortID)" }
+    func stage(_ id: String) -> String { stageNames[id] ?? performances.first(where: { $0.stageId == id })?.stageName ?? "Stage · \(id.shortID)" }
+    func person(_ id: String) -> String { id == user?.id ? (user?.name ?? "You") : userNames[id] ?? members.first(where: { $0.userId == id })?.name ?? "Member · \(id.shortID)" }
+    func priority(_ id: String) -> Priority? { myPreferences.first(where: { $0.artistId == id }).flatMap { Priority(rawValue: $0.priority) } }
+    func performance(_ item: ScheduleItem) -> Performance? { performances.first { $0.id == item.performanceId } }
+    func title(_ item: ScheduleItem) -> String { performance(item).map { artist($0.artistId) } ?? (item.itemType == "break" ? "Break" : item.itemType.capitalized) }
+    func subtitle(_ item: ScheduleItem) -> String { performance(item).map { stage($0.stageId) } ?? "Planning input" }
+    func attendance(_ item: ScheduleItem) -> String { item.userId.map { person($0) } ?? "Whole group" }
+    func details(_ option: ScheduleOption) -> OptionDetails { (try? APIClient.decoder().decode(OptionDetails.self, from: Data(option.detailsJson.utf8))) ?? OptionDetails(explanation: "Review the server-provided details below.") }
+
+    func start() async {
+        guard !started else { return }; started = true
+        if isDemo { _ = await perform { try await self.authenticate(email: "alex@example.com", password: "demo-password", name: nil) } }
+    }
+    @discardableResult func perform(_ action: () async throws -> Void) async -> Bool {
+        guard !busy else { return false }
+        busy = true; errorMessage = nil
+        defer { busy = false }
+        do { try await action(); return true }
+        catch is CancellationError { return false }
+        catch { errorMessage = error.localizedDescription; return false }
+    }
+    func requireOnline() throws {
+        if offline { throw APIError(code: "offline", message: "You’re viewing a saved copy. Reconnect before making changes.") }
+    }
+    func authenticate(email: String, password: String, name: String?) async throws {
+        try requireOnline()
+        let request = try name.map { try APIRequest.write("auth/register", RegistrationRequest(name: $0, email: email, password: password)) } ?? APIRequest.write("auth/login", LoginRequest(email: email, password: password))
+        let auth: AuthResponse = try await repository.execute(request)
+        await repository.setToken(auth.accessToken); authenticated = true; user = auth.user
+        try await refresh()
+    }
+    func signOut() async {
+        await repository.setToken(nil); authenticated = false
+        user = nil; groups = []; festivals = []; members = []; performances = []; preferences = []; schedules = []; personalItems = []; meetups = []; invitations = []; sentInvitations = []; constraints = []; options = []; selectedGroupID = nil; browsingFestivalID = nil; errorMessage = nil; notice = nil; offline = false; savedAt = nil; meetupReplies = [:]
+        if !isDemo { artistNames = [:]; stageNames = [:]; userNames = [:] }
+        try? FileManager.default.removeItem(at: cacheURL)
+    }
+    func refresh() async throws {
+        try requireOnline()
+        let me: User = try await repository.execute(APIRequest("users/me"))
+        async let fs = repository.festivals()
+        async let gs = repository.groups()
+        async let ins: [Invitation] = repository.execute(APIRequest("invitations"))
+        let (fetchedFestivals, fetchedGroups, fetchedInvitations) = try await (fs, gs, ins)
+        user = me; festivals = fetchedFestivals; groups = fetchedGroups; invitations = fetchedInvitations
+        if !groups.contains(where: { $0.id == selectedGroupID }) { selectedGroupID = groups.first?.id }
+        browsingFestivalID = group?.festivalId ?? festivals.first?.id
+        try await loadSelection()
+    }
+    func selectGroup(_ id: String) async throws {
+        try requireOnline(); selectedGroupID = id; browsingFestivalID = group?.festivalId
+        // Never show a previous group's private plan under the new group title.
+        clearSelection(); try await loadSelection()
+    }
+    private func clearSelection() { performances = []; members = []; preferences = []; schedules = []; personalItems = []; meetups = []; constraints = []; options = []; sentInvitations = []; meetupReplies = [:] }
+    func loadSelection() async throws {
+        if let festivalID = festival?.id { performances = try await repository.performances(festivalID: festivalID) }
+        guard selectedGroupID != nil else { return }
+        let path = groupPath
+        async let ms: [GroupMember] = repository.execute(APIRequest(path + "/members"))
+        async let ps: [ArtistPreference] = repository.execute(APIRequest(path + "/preferences"))
+        async let ss = repository.schedules(groupID: selectedGroupID!)
+        async let personal: [ScheduleItem] = repository.execute(APIRequest(path + "/personal-schedule"))
+        async let meets: [Meetup] = repository.execute(APIRequest(path + "/meetups"))
+        async let savedOptions: [ScheduleOption] = repository.execute(APIRequest(path + "/schedule-options"))
+        async let inputs: [SchedulingConstraint] = repository.execute(APIRequest(path + "/constraints"))
+        let result = try await (ms, ps, ss, personal, meets, inputs, savedOptions)
+        members = result.0; preferences = result.1; schedules = result.2; personalItems = result.3; meetups = result.4; constraints = result.5; options = result.6
+        if let active = activeSchedule {
+            let detail: Schedule = try await repository.execute(APIRequest(path + "/schedules/" + active.id))
+            if let index = schedules.firstIndex(where: { $0.id == detail.id }) {
+                schedules[index] = detail
+                if detail.items == nil, let applied = options.last(where: { $0.scheduleId == detail.id }) {
+                    schedules[index].items = details(applied).items
+                }
+            }
+        }
+    }
+    func createGroup(name: String, festivalID: String) async throws {
+        try requireOnline()
+        let created: Group = try await repository.execute(try .write("groups", GroupCreateRequest(name: name, festivalId: festivalID)))
+        groups.append(created); try await selectGroup(created.id); notice = "\(created.name) created. Invite your friends next."
+    }
+    func invite(_ ids: [String]) async throws {
+        try requireOnline()
+        for id in ids {
+            let invitation: Invitation = try await repository.execute(try .write(groupPath + "/invitations", InvitationCreateRequest(invitedUserId: id)))
+            sentInvitations.append(invitation)
+        }
+        notice = "Invitations sent"
+    }
+    func respondInvitation(_ invitation: Invitation, accept: Bool) async throws {
+        try requireOnline()
+        let _: Invitation = try await repository.execute(APIRequest("invitations/\(invitation.id)/\(accept ? "accept" : "reject")", method: "POST"))
+        try await refresh(); notice = accept ? "Invitation accepted" : "Invitation declined"
+    }
+    func removeMember(_ id: String) async throws {
+        try requireOnline()
+        let _: EmptyResponse = try await repository.execute(APIRequest(groupPath + "/members/" + id, method: "DELETE"))
+        members.removeAll { $0.userId == id }; notice = "Member removed"
+    }
+    func setPriority(_ artistID: String, _ priority: Priority?) async throws {
+        try requireOnline()
+        let path = groupPath + "/preferences/" + artistID
+        if let priority {
+            let result: ArtistPreference = try await repository.execute(try .write(path, method: "PUT", ArtistPreferenceRequest(priority: priority.rawValue)))
+            preferences.removeAll { $0.userId == user?.id && $0.artistId == artistID }; preferences.append(result)
+        } else {
+            let _: EmptyResponse = try await repository.execute(APIRequest(path, method: "DELETE"))
+            preferences.removeAll { $0.userId == user?.id && $0.artistId == artistID }
+        }
+        notice = "Preference saved for \(artist(artistID))"
+    }
+    func savePerformance(existing: Performance?, artistID: String, stageID: String, start: Date, end: Date) async throws {
+        try requireOnline()
+        guard end > start else { throw APIError(code: "validation", message: "End time must be after start time.") }
+        let result: Performance
+        if let existing {
+            result = try await repository.execute(try .write("performances/" + existing.id, method: "PATCH", PerformanceUpdateRequest(artistId: artistID, stageId: stageID, startTime: FestivalClock.iso(start), endTime: FestivalClock.iso(end))))
+        } else {
+            guard let festival else { return }
+            result = try await repository.execute(try .write("festivals/\(festival.id)/performances", PerformanceCreateRequest(artistId: artistID, stageId: stageID, startTime: FestivalClock.iso(start), endTime: FestivalClock.iso(end))))
+        }
+        performances.removeAll { $0.id == result.id }; performances.append(result); notice = "Performance saved"
+    }
+    func deletePerformance(_ performance: Performance) async throws {
+        try requireOnline()
+        let _: EmptyResponse = try await repository.execute(APIRequest("performances/" + performance.id, method: "DELETE"))
+        performances.removeAll { $0.id == performance.id }; notice = "Performance deleted"
+    }
+    func generate(aiText: String? = nil) async throws {
+        try requireOnline()
+        let request = try aiText.map { try APIRequest.write(groupPath + "/ai/suggest-schedules", NaturalLanguageRequest(text: $0)) } ?? APIRequest(groupPath + "/schedule-options/generate", method: "POST")
+        let result: ScheduleGenerationResponse = try await repository.execute(request); options = result.options
+    }
+    func apply(_ option: ScheduleOption) async throws {
+        try requireOnline()
+        let _: Schedule = try await repository.execute(APIRequest(groupPath + "/schedule-options/\(option.id)/apply", method: "POST"))
+        try await loadSelection(); scope = .group; notice = "Applied to the group plan"
+    }
+    func createSchedule(name: String) async throws {
+        try requireOnline()
+        let created: Schedule = try await repository.execute(try .write(groupPath + "/schedules", ScheduleCreateRequest(name: name)))
+        let _: Schedule = try await repository.execute(try .write(groupPath + "/schedules/" + created.id, method: "PATCH", ScheduleUpdateRequest(name: nil, isActive: true)))
+        try await loadSelection(); notice = "Empty plan created. Add performances to your personal plan."
+    }
+    func savePersonal(_ items: [ScheduleItem]) async throws {
+        try requireOnline()
+        guard let active = activeSchedule, let user else { throw APIError(code: "plan", message: "Create or apply an active group plan first.") }
+        let owned = items.map { item in
+            ScheduleItem(id: item.userId == user.id ? item.id : UUID().uuidString, scheduleId: active.id, performanceId: item.performanceId, userId: user.id, itemType: item.itemType, startTime: item.startTime, endTime: item.endTime)
+        }
+        personalItems = try await repository.execute(try .write(groupPath + "/personal-schedule", method: "PATCH", PersonalScheduleRequest(items: owned)))
+        scope = .mine; notice = "Saved to your plan. Group schedule unchanged."
+    }
+    func item(for performance: Performance) -> ScheduleItem {
+        ScheduleItem(id: UUID().uuidString, scheduleId: activeSchedule?.id ?? "", performanceId: performance.id, userId: user?.id, itemType: "performance", startTime: performance.startTime, endTime: performance.endTime)
+    }
+    func parse(_ text: String) async throws -> ParsedConstraintResponse {
+        try requireOnline(); return try await repository.execute(try .write(groupPath + "/ai/parse-request", NaturalLanguageRequest(text: text)))
+    }
+    func saveConstraints(_ inputs: [ConstraintCreateRequest]) async throws {
+        try requireOnline()
+        for input in inputs { let saved: SchedulingConstraint = try await repository.execute(try .write(groupPath + "/constraints", input)); constraints.append(saved) }
+        notice = "Planning inputs saved. Your plan has not changed."
+    }
+    func deleteConstraint(_ constraint: SchedulingConstraint) async throws {
+        try requireOnline(); let _: EmptyResponse = try await repository.execute(APIRequest(groupPath + "/constraints/" + constraint.id, method: "DELETE")); constraints.removeAll { $0.id == constraint.id }
+    }
+    func saveMeetup(existing: Meetup?, location: String, date: Date) async throws {
+        try requireOnline()
+        let result: Meetup
+        if let existing { result = try await repository.execute(try .write(groupPath + "/meetups/" + existing.id, method: "PATCH", MeetupUpdateRequest(location: location, meetupTime: FestivalClock.iso(date), status: nil))) }
+        else { result = try await repository.execute(try .write(groupPath + "/meetups", MeetupCreateRequest(location: location, meetupTime: FestivalClock.iso(date)))) }
+        meetups.removeAll { $0.id == result.id }; meetups.append(result); notice = "Meetup shared with the group"
+    }
+    func respond(_ meetup: Meetup, response: String) async throws {
+        try requireOnline()
+        let _: MeetupResponse = try await repository.execute(try .write(groupPath + "/meetups/\(meetup.id)/respond", MeetupResponseRequest(response: response)))
+        meetupReplies[meetup.id] = response; notice = "Your reply was saved"
+    }
+    func saveOffline() throws {
+        guard let user else { return }
+        let snapshot = SavedFestival(savedAt: Date(), user: user, festivals: festivals, groups: groups, selectedGroupID: selectedGroupID, performances: performances, preferences: preferences, members: members, schedules: schedules, personalItems: personalItems, meetups: meetups, artistNames: artistNames, stageNames: stageNames, userNames: userNames)
+        try FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(snapshot).write(to: cacheURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var url = cacheURL; var values = URLResourceValues(); values.isExcludedFromBackup = true; try url.setResourceValues(values)
+        savedAt = snapshot.savedAt; notice = "Plan and lineup saved on this phone"
+    }
+    func openSavedCopy() throws {
+        let s = try JSONDecoder().decode(SavedFestival.self, from: Data(contentsOf: cacheURL))
+        user = s.user; festivals = s.festivals; groups = s.groups; selectedGroupID = s.selectedGroupID; performances = s.performances; preferences = s.preferences; members = s.members; schedules = s.schedules; personalItems = s.personalItems; meetups = s.meetups; artistNames = s.artistNames; stageNames = s.stageNames; userNames = s.userNames; savedAt = s.savedAt; offline = true; errorMessage = nil
+    }
+    func observeConnectivity() {
+        guard !isDemo, monitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let connected = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                guard let self, !connected, self.user != nil, !self.offline else { return }
+                if self.hasSavedCopy { do { try self.openSavedCopy() } catch { self.offline = true; self.errorMessage = error.localizedDescription } }
+                else { self.offline = true; self.notice = "No connection. Save a copy when you reconnect for offline access." }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "edu.umich.setsync.connectivity"))
+        self.monitor = monitor
+    }
+    func resetDemo(_ scenario: DemoScenario) async throws {
+        guard let mock = repository as? MockRepository else { return }
+        await mock.reset(scenario)
+        clearSelection(); selectedGroupID = nil
+        demoProposal = scenario == .baseline; demoProposalRejected = false
+        try await refresh(); notice = "Demo starting point: \(scenario.rawValue)"
+    }
+    func reconnect() async throws {
+        if !authenticated { user = nil; offline = false; notice = "Sign in to refresh your saved festival."; return }
+        offline = false
+        do { try await refresh() } catch { offline = true; throw error }
+    }
+    static func issues(items: [ScheduleItem], performances: [Performance], walkMinutes: Int) -> [TimingIssue] {
+        let sorted = items.sorted { FestivalClock.before($0.startTime, $1.startTime) }
+        var issues: [TimingIssue] = []
+        for (index, first) in sorted.enumerated() {
+            guard let end = FestivalClock.date(first.endTime) else { continue }
+            for second in sorted.dropFirst(index + 1) {
+                guard let start = FestivalClock.date(second.startTime) else { continue }
+                if start >= end { break }
+                issues.append(TimingIssue(first: first, second: second, overlap: true, availableMinutes: Int(start.timeIntervalSince(end) / 60), walkMinutes: 0))
+            }
+        }
+        for (a,b) in zip(sorted, sorted.dropFirst()) {
+            guard let end = FestivalClock.date(a.endTime), let start = FestivalClock.date(b.startTime) else { continue }
+            let gap = Int(start.timeIntervalSince(end)/60)
+            let stageA = performances.first { $0.id == a.performanceId }?.stageId
+            let stageB = performances.first { $0.id == b.performanceId }?.stageId
+            let walk = stageA != nil && stageB != nil && stageA != stageB ? walkMinutes : 0
+            if gap >= 0 && gap < walk { issues.append(TimingIssue(first: a, second: b, overlap: false, availableMinutes: gap, walkMinutes: walk)) }
+        }
+        return issues
+    }
+}
