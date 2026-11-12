@@ -42,3 +42,27 @@ CREATE INDEX IF NOT EXISTS idx_meetups_group_id ON meetups(group_id);
 CREATE INDEX IF NOT EXISTS idx_meetups_created_by ON meetups(created_by);
 CREATE INDEX IF NOT EXISTS idx_meetup_responses_meetup_id ON meetup_responses(meetup_id);
 CREATE INDEX IF NOT EXISTS idx_meetup_responses_user_id ON meetup_responses(user_id);
+-- Additive migration: existing meetup/attendance data remains unchanged.
+CREATE TABLE IF NOT EXISTS meetup_change_proposals (
+ id TEXT PRIMARY KEY,
+ meetup_id TEXT NOT NULL REFERENCES meetups(id) ON DELETE CASCADE,
+ proposed_by TEXT NOT NULL REFERENCES users(id),
+ original_location TEXT NOT NULL,
+ original_meetup_time TEXT NOT NULL,
+ proposed_location TEXT NOT NULL CHECK(length(trim(proposed_location)) > 0),
+ proposed_meetup_time TEXT NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('pending','accepted','rejected','superseded')),
+ created_at TEXT NOT NULL,
+ resolved_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_meetup_one_pending_proposal ON meetup_change_proposals(meetup_id) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS idx_meetup_proposals_author ON meetup_change_proposals(proposed_by);
+CREATE TABLE IF NOT EXISTS meetup_proposal_votes (
+ proposal_id TEXT NOT NULL REFERENCES meetup_change_proposals(id) ON DELETE CASCADE,
+ user_id TEXT NOT NULL REFERENCES users(id),
+ response TEXT NOT NULL CHECK(response IN ('pending','accepted','rejected')),
+ note TEXT,
+ responded_at TEXT,
+ PRIMARY KEY(proposal_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_meetup_proposal_votes_user ON meetup_proposal_votes(user_id);

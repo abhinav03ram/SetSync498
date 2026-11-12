@@ -72,3 +72,11 @@ class ExplanationResponse(Model):
 class APIError(Model):
     code: str
     message: str
+
+class MeetupProposalCreateRequest(Model):
+    location: str | None = Field(default=None, min_length=1, max_length=500)
+    meetup_time: AwareDatetime | None = None
+
+class MeetupProposalResponseRequest(Model):
+    response: Literal['accepted', 'rejected']
+    note: str | None = Field(default=None, max_length=1000)

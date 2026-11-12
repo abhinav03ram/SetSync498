@@ -28,14 +28,14 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild \
 
 The installed CoreSimulator service is version 1051.55.0 while Xcode requires 1174.21.0. Xcode also reports a CoreDevice plugin mismatch. App and XCTest compilation succeeded despite those local service warnings; simulator launch, screenshots, touch interaction, VoiceOver and Dynamic Type visual review could not be verified here. Initialize/update the Xcode simulator components on a configured Mac, then run on an iPhone 16 simulator. No claim of simulator execution or visual QA is made.
 
-Real provider credentials and a fully integrated backend were not available. API mode is wired to the planned contract; real end-to-end authentication, Spotify OAuth and AI responses still require backend deployment/configuration. Explicit integration gaps are in UI-IMPLEMENTATION.md. Proposal voting and selected meetup recipients have no planned endpoint and are not represented as implemented production features.
+Real provider credentials and a fully integrated backend were not available. API mode is wired to the planned contract; real end-to-end authentication, Spotify OAuth and AI responses still require backend deployment/configuration. Explicit integration gaps are in UI-IMPLEMENTATION.md. Proposal voting is now implemented through the persisted meetup proposal extension (see docs/meetup-proposals.md); selected meetup recipients remain unsupported.
 
 ## Manual walkthrough
 
 1. Run **SetSync Demo**. Confirm the Demo label and fictional festival location. Open Lineup → Nova, set Must See, undo and clear; search Echo and inspect both sets. Change day/stage/Must See filters.
 2. Group → account → Demo starting point → No plan yet. Plan → Describe → type dinner request → interpret → review/edit duration and window → Generate options → browse with arrows → explain → review → apply as organizer.
 3. Mine → Nova event chevron → red Remove → review/save, then use the bottom + to add Echo at 7 pm and review/save. Switch to Group and confirm it still includes Nova. Use Group plans to rename/activate another saved plan.
-4. New meetup: select Fountain east, 8 pm → review → share. Open all group meetups and reply Going/Maybe/Can’t go. On the baseline scenario, review Sam’s clearly labeled demo proposal and reject it.
+4. New meetup: select Fountain east, 8 pm → review → share. Open all group meetups and reply Going/Maybe/Can’t go. Review a persisted proposal and reject it; confirm the original meetup survives refresh.
 5. Save offline → account → Open saved copy. Check read-only lineup, next set, meetup details and saved timestamp. Reconnect; on a cold launch, sign in to sync. API mode also switches to read-only on detected connection loss.
 6. Account → Demo starting point → No groups yet. Create Forest Crew, choose the festival, Edit members, stage removing Daniel and inviting friends, then Confirm changes. In live mode use registered friend UUIDs.
 7. Festival data → Add performance, choose Nova and a stage, select Friday, set start/end, save; edit and delete with confirmation.

@@ -300,3 +300,13 @@ Fields marked optional may be omitted; nullable fields accept null.
 - `type` (required): `{"type":"string","title":"Error Type"}`
 - `input` (optional): `{"title":"Input"}`
 - `ctx` (optional): `{"type":"object","title":"Context"}`
+
+## Meetup proposal extension
+
+Three authenticated group-member endpoints extend the original contract:
+
+- `GET /api/v1/groups/{group_id}/meetup-proposals` → `list[MeetupChangeProposal]`.
+- `POST /api/v1/groups/{group_id}/meetups/{meetup_id}/proposals`, body `MeetupProposalCreateRequest` (`location?`, `meetup_time?`) → `MeetupChangeProposal`.
+- `POST /api/v1/groups/{group_id}/meetup-proposals/{proposal_id}/respond`, body `MeetupProposalResponseRequest` (`response: accepted|rejected`, `note?`) → `MeetupChangeProposal`.
+
+See [meetup-proposals.md](meetup-proposals.md) for exact response fields, unanimous acceptance, rejection preserving the original, concurrency, stale proposals, and attendance separation. This supersedes the original omission of proposal operations; the existing direct PATCH and attendance response endpoints remain distinct.

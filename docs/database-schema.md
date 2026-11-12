@@ -48,3 +48,11 @@ CREATE INDEX IF NOT EXISTS idx_meetups_created_by ON meetups(created_by);
 CREATE INDEX IF NOT EXISTS idx_meetup_responses_meetup_id ON meetup_responses(meetup_id);
 CREATE INDEX IF NOT EXISTS idx_meetup_responses_user_id ON meetup_responses(user_id);
 ```
+
+## Additive meetup proposal migration
+
+`meetup_change_proposals` stores UUID `id`, `meetup_id` (FK to meetups, cascade delete), `proposed_by` (FK users), original/proposed locations and times, status (`pending/accepted/rejected/superseded`), creation and optional resolution timestamps. A partial unique index permits one pending proposal per meetup; proposer is indexed. Group ID is derived through the meetup.
+
+`meetup_proposal_votes` snapshots eligible users: composite primary key `(proposal_id,user_id)`, proposal FK with cascade delete, user FK/index, response (`pending/accepted/rejected`), optional note and response timestamp. Attendance responses remain in the separate existing `meetup_responses` table.
+
+Startup creates these tables/indexes idempotently without altering or deleting existing data. See [meetup-proposals.md](meetup-proposals.md) for the approval rules and migration test.

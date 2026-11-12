@@ -114,3 +114,26 @@ class MeetupResponse(Model):
     meetup_id: UUID
     user_id: UUID
     response: str
+
+class MeetupProposalVote(Model):
+    user_id: UUID
+    user_name: str
+    response: Literal['pending', 'accepted', 'rejected']
+    note: str | None = None
+    responded_at: AwareDatetime | None = None
+
+class MeetupChangeProposal(Model):
+    id: UUID
+    group_id: UUID
+    meetup_id: UUID
+    proposed_by: UUID
+    proposed_by_name: str
+    original_location: str
+    original_meetup_time: AwareDatetime
+    proposed_location: str
+    proposed_meetup_time: AwareDatetime
+    status: Literal['pending', 'accepted', 'rejected', 'superseded']
+    created_at: AwareDatetime
+    resolved_at: AwareDatetime | None = None
+    votes: list[MeetupProposalVote]
+    is_current: bool

@@ -10,8 +10,8 @@
         "tags": [
           "groups"
         ],
-        "summary": "Endpoint 0",
-        "operationId": "endpoint_0_api_v1_auth_register_post",
+        "summary": "Register",
+        "operationId": "register_api_v1_auth_register_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -29,16 +29,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AuthResponse"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Not Implemented",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
                 }
               }
             }
@@ -61,8 +51,8 @@
         "tags": [
           "groups"
         ],
-        "summary": "Endpoint 1",
-        "operationId": "endpoint_1_api_v1_auth_login_post",
+        "summary": "Login",
+        "operationId": "login_api_v1_auth_login_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -80,16 +70,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AuthResponse"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Not Implemented",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
                 }
               }
             }
@@ -112,8 +92,8 @@
         "tags": [
           "groups"
         ],
-        "summary": "Endpoint 2",
-        "operationId": "endpoint_2_api_v1_users_me_get",
+        "summary": "Me",
+        "operationId": "me_api_v1_users_me_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -124,18 +104,13 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Not Implemented",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/api/v1/groups": {
@@ -143,8 +118,8 @@
         "tags": [
           "groups"
         ],
-        "summary": "Endpoint 3",
-        "operationId": "endpoint_3_api_v1_groups_get",
+        "summary": "List Groups",
+        "operationId": "list_groups_api_v1_groups_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -155,29 +130,24 @@
                     "$ref": "#/components/schemas/Group"
                   },
                   "type": "array",
-                  "title": "Response Endpoint 3 Api V1 Groups Get"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Not Implemented",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
+                  "title": "Response List Groups Api V1 Groups Get"
                 }
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       },
       "post": {
         "tags": [
           "groups"
         ],
-        "summary": "Endpoint 4",
-        "operationId": "endpoint_4_api_v1_groups_post",
+        "summary": "Create Group",
+        "operationId": "create_group_api_v1_groups_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -199,16 +169,6 @@
               }
             }
           },
-          "501": {
-            "description": "Not Implemented",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            }
-          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -219,7 +179,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/api/v1/groups/{group_id}": {
@@ -227,8 +192,13 @@
         "tags": [
           "groups"
         ],
-        "summary": "Endpoint 5",
-        "operationId": "endpoint_5_api_v1_groups__group_id__get",
+        "summary": "Get Group",
+        "operationId": "get_group_api_v1_groups__group_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -236,7 +206,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           }
@@ -251,16 +220,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "422": {
             "description": "Validation Error",
@@ -280,8 +239,13 @@
         "tags": [
           "groups"
         ],
-        "summary": "Endpoint 6",
-        "operationId": "endpoint_6_api_v1_groups__group_id__members_get",
+        "summary": "Members",
+        "operationId": "members_api_v1_groups__group_id__members_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -289,7 +253,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           }
@@ -304,20 +267,10 @@
                   "items": {
                     "$ref": "#/components/schemas/GroupMember"
                   },
-                  "title": "Response Endpoint 6 Api V1 Groups  Group Id  Members Get"
+                  "title": "Response Members Api V1 Groups  Group Id  Members Get"
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "422": {
             "description": "Validation Error",
@@ -337,8 +290,13 @@
         "tags": [
           "groups"
         ],
-        "summary": "Endpoint 7",
-        "operationId": "endpoint_7_api_v1_groups__group_id__members__user_id__delete",
+        "summary": "Remove Member",
+        "operationId": "remove_member_api_v1_groups__group_id__members__user_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -346,7 +304,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           },
@@ -370,16 +327,6 @@
               }
             }
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "Not Implemented"
-          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -398,8 +345,13 @@
         "tags": [
           "groups"
         ],
-        "summary": "Endpoint 8",
-        "operationId": "endpoint_8_api_v1_groups__group_id__invitations_post",
+        "summary": "Invite",
+        "operationId": "invite_api_v1_groups__group_id__invitations_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -407,7 +359,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           }
@@ -433,16 +384,6 @@
               }
             }
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "Not Implemented"
-          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -461,8 +402,8 @@
         "tags": [
           "groups"
         ],
-        "summary": "Endpoint 9",
-        "operationId": "endpoint_9_api_v1_invitations_get",
+        "summary": "Invitations",
+        "operationId": "invitations_api_v1_invitations_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -473,22 +414,17 @@
                     "$ref": "#/components/schemas/Invitation"
                   },
                   "type": "array",
-                  "title": "Response Endpoint 9 Api V1 Invitations Get"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Not Implemented",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
+                  "title": "Response Invitations Api V1 Invitations Get"
                 }
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/api/v1/invitations/{invitation_id}/accept": {
@@ -496,8 +432,13 @@
         "tags": [
           "groups"
         ],
-        "summary": "Endpoint 10",
-        "operationId": "endpoint_10_api_v1_invitations__invitation_id__accept_post",
+        "summary": "Accept",
+        "operationId": "accept_api_v1_invitations__invitation_id__accept_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "invitation_id",
@@ -520,16 +461,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "422": {
             "description": "Validation Error",
@@ -549,8 +480,13 @@
         "tags": [
           "groups"
         ],
-        "summary": "Endpoint 11",
-        "operationId": "endpoint_11_api_v1_invitations__invitation_id__reject_post",
+        "summary": "Reject",
+        "operationId": "reject_api_v1_invitations__invitation_id__reject_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "invitation_id",
@@ -574,16 +510,6 @@
               }
             }
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "Not Implemented"
-          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -602,8 +528,8 @@
         "tags": [
           "festivals"
         ],
-        "summary": "Endpoint 0",
-        "operationId": "endpoint_0_api_v1_festivals_get",
+        "summary": "List Festivals",
+        "operationId": "list_festivals_api_v1_festivals_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -614,29 +540,24 @@
                     "$ref": "#/components/schemas/Festival"
                   },
                   "type": "array",
-                  "title": "Response Endpoint 0 Api V1 Festivals Get"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Not Implemented",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
+                  "title": "Response List Festivals Api V1 Festivals Get"
                 }
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       },
       "post": {
         "tags": [
           "festivals"
         ],
-        "summary": "Endpoint 1",
-        "operationId": "endpoint_1_api_v1_festivals_post",
+        "summary": "Create Festival",
+        "operationId": "create_festival_api_v1_festivals_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -658,16 +579,6 @@
               }
             }
           },
-          "501": {
-            "description": "Not Implemented",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            }
-          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -678,7 +589,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/api/v1/festivals/{festival_id}": {
@@ -686,8 +602,13 @@
         "tags": [
           "festivals"
         ],
-        "summary": "Endpoint 2",
-        "operationId": "endpoint_2_api_v1_festivals__festival_id__get",
+        "summary": "Get Festival",
+        "operationId": "get_festival_api_v1_festivals__festival_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "festival_id",
@@ -711,16 +632,6 @@
               }
             }
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "Not Implemented"
-          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -739,8 +650,13 @@
         "tags": [
           "festivals"
         ],
-        "summary": "Endpoint 3",
-        "operationId": "endpoint_3_api_v1_festivals__festival_id__performances_get",
+        "summary": "List Performances",
+        "operationId": "list_performances_api_v1_festivals__festival_id__performances_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "festival_id",
@@ -763,20 +679,10 @@
                   "items": {
                     "$ref": "#/components/schemas/Performance"
                   },
-                  "title": "Response Endpoint 3 Api V1 Festivals  Festival Id  Performances Get"
+                  "title": "Response List Performances Api V1 Festivals  Festival Id  Performances Get"
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "422": {
             "description": "Validation Error",
@@ -794,8 +700,13 @@
         "tags": [
           "festivals"
         ],
-        "summary": "Endpoint 4",
-        "operationId": "endpoint_4_api_v1_festivals__festival_id__performances_post",
+        "summary": "Create Performance",
+        "operationId": "create_performance_api_v1_festivals__festival_id__performances_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "festival_id",
@@ -829,16 +740,6 @@
               }
             }
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "Not Implemented"
-          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -857,8 +758,13 @@
         "tags": [
           "festivals"
         ],
-        "summary": "Endpoint 5",
-        "operationId": "endpoint_5_api_v1_performances_search_get",
+        "summary": "Search Performances",
+        "operationId": "search_performances_api_v1_performances_search_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "q",
@@ -898,20 +804,10 @@
                   "items": {
                     "$ref": "#/components/schemas/Performance"
                   },
-                  "title": "Response Endpoint 5 Api V1 Performances Search Get"
+                  "title": "Response Search Performances Api V1 Performances Search Get"
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "422": {
             "description": "Validation Error",
@@ -931,8 +827,13 @@
         "tags": [
           "festivals"
         ],
-        "summary": "Endpoint 6",
-        "operationId": "endpoint_6_api_v1_performances__performance_id__patch",
+        "summary": "Update Performance",
+        "operationId": "update_performance_api_v1_performances__performance_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "performance_id",
@@ -966,16 +867,6 @@
               }
             }
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "Not Implemented"
-          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -992,8 +883,13 @@
         "tags": [
           "festivals"
         ],
-        "summary": "Endpoint 7",
-        "operationId": "endpoint_7_api_v1_performances__performance_id__delete",
+        "summary": "Delete Performance",
+        "operationId": "delete_performance_api_v1_performances__performance_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "performance_id",
@@ -1015,16 +911,6 @@
               }
             }
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "Not Implemented"
-          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -1043,8 +929,13 @@
         "tags": [
           "festivals"
         ],
-        "summary": "Endpoint 8",
-        "operationId": "endpoint_8_api_v1_groups__group_id__preferences_get",
+        "summary": "List Preferences",
+        "operationId": "list_preferences_api_v1_groups__group_id__preferences_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -1052,7 +943,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           }
@@ -1067,20 +957,10 @@
                   "items": {
                     "$ref": "#/components/schemas/ArtistPreference"
                   },
-                  "title": "Response Endpoint 8 Api V1 Groups  Group Id  Preferences Get"
+                  "title": "Response List Preferences Api V1 Groups  Group Id  Preferences Get"
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "422": {
             "description": "Validation Error",
@@ -1100,8 +980,13 @@
         "tags": [
           "festivals"
         ],
-        "summary": "Endpoint 9",
-        "operationId": "endpoint_9_api_v1_groups__group_id__preferences__artist_id__put",
+        "summary": "Upsert Preference",
+        "operationId": "upsert_preference_api_v1_groups__group_id__preferences__artist_id__put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -1109,7 +994,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           },
@@ -1145,16 +1029,6 @@
               }
             }
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "Not Implemented"
-          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -1171,8 +1045,13 @@
         "tags": [
           "festivals"
         ],
-        "summary": "Endpoint 10",
-        "operationId": "endpoint_10_api_v1_groups__group_id__preferences__artist_id__delete",
+        "summary": "Delete Preference",
+        "operationId": "delete_preference_api_v1_groups__group_id__preferences__artist_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -1180,7 +1059,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           },
@@ -1204,16 +1082,6 @@
               }
             }
           },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "Not Implemented"
-          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -1232,8 +1100,8 @@
         "tags": [
           "festivals"
         ],
-        "summary": "Endpoint 11",
-        "operationId": "endpoint_11_api_v1_spotify_connect_get",
+        "summary": "Spotify Connect",
+        "operationId": "spotify_connect_api_v1_spotify_connect_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1244,18 +1112,13 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "Not Implemented",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/api/v1/spotify/callback": {
@@ -1263,25 +1126,55 @@
         "tags": [
           "festivals"
         ],
-        "summary": "Endpoint 12",
-        "operationId": "endpoint_12_api_v1_spotify_callback_get",
+        "summary": "Spotify Callback",
+        "operationId": "spotify_callback_api_v1_spotify_callback_get",
         "parameters": [
           {
             "name": "code",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": "string",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Code"
             }
           },
           {
             "name": "state",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": "string",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "State"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
             }
           }
         ],
@@ -1295,16 +1188,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
-                }
-              }
-            },
-            "description": "Not Implemented"
           },
           "422": {
             "description": "Validation Error",
@@ -1324,8 +1207,8 @@
         "tags": [
           "festivals"
         ],
-        "summary": "Endpoint 13",
-        "operationId": "endpoint_13_api_v1_spotify_artists_get",
+        "summary": "Spotify Artists",
+        "operationId": "spotify_artists_api_v1_spotify_artists_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1336,22 +1219,17 @@
                     "$ref": "#/components/schemas/Artist"
                   },
                   "type": "array",
-                  "title": "Response Endpoint 13 Api V1 Spotify Artists Get"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Not Implemented",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
+                  "title": "Response Spotify Artists Api V1 Spotify Artists Get"
                 }
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/api/v1/spotify/import": {
@@ -1359,8 +1237,8 @@
         "tags": [
           "festivals"
         ],
-        "summary": "Endpoint 14",
-        "operationId": "endpoint_14_api_v1_spotify_import_post",
+        "summary": "Spotify Import",
+        "operationId": "spotify_import_api_v1_spotify_import_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1381,17 +1259,7 @@
                     "$ref": "#/components/schemas/Artist"
                   },
                   "type": "array",
-                  "title": "Response Endpoint 14 Api V1 Spotify Import Post"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Not Implemented",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
+                  "title": "Response Spotify Import Api V1 Spotify Import Post"
                 }
               }
             }
@@ -1406,7 +1274,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/api/v1/spotify/recommendations": {
@@ -1414,8 +1287,8 @@
         "tags": [
           "festivals"
         ],
-        "summary": "Endpoint 15",
-        "operationId": "endpoint_15_api_v1_spotify_recommendations_get",
+        "summary": "Spotify Recommendations",
+        "operationId": "spotify_recommendations_api_v1_spotify_recommendations_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1426,22 +1299,17 @@
                     "$ref": "#/components/schemas/Artist"
                   },
                   "type": "array",
-                  "title": "Response Endpoint 15 Api V1 Spotify Recommendations Get"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Not Implemented",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/APIError"
+                  "title": "Response Spotify Recommendations Api V1 Spotify Recommendations Get"
                 }
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/api/v1/groups/{group_id}/schedules": {
@@ -1449,8 +1317,13 @@
         "tags": [
           "scheduling"
         ],
-        "summary": "Endpoint 0",
-        "operationId": "endpoint_0_api_v1_groups__group_id__schedules_post",
+        "summary": "Create Schedule",
+        "operationId": "create_schedule_api_v1_groups__group_id__schedules_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -1458,7 +1331,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           }
@@ -1510,8 +1382,13 @@
         "tags": [
           "scheduling"
         ],
-        "summary": "Endpoint 1",
-        "operationId": "endpoint_1_api_v1_groups__group_id__schedules_get",
+        "summary": "List Schedules",
+        "operationId": "list_schedules_api_v1_groups__group_id__schedules_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -1519,7 +1396,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           }
@@ -1534,7 +1410,7 @@
                   "items": {
                     "$ref": "#/components/schemas/Schedule"
                   },
-                  "title": "Response Endpoint 1 Api V1 Groups  Group Id  Schedules Get"
+                  "title": "Response List Schedules Api V1 Groups  Group Id  Schedules Get"
                 }
               }
             }
@@ -1567,8 +1443,13 @@
         "tags": [
           "scheduling"
         ],
-        "summary": "Endpoint 2",
-        "operationId": "endpoint_2_api_v1_groups__group_id__schedules__schedule_id__get",
+        "summary": "Get Schedule",
+        "operationId": "get_schedule_api_v1_groups__group_id__schedules__schedule_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -1576,7 +1457,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           },
@@ -1628,8 +1508,13 @@
         "tags": [
           "scheduling"
         ],
-        "summary": "Endpoint 3",
-        "operationId": "endpoint_3_api_v1_groups__group_id__schedules__schedule_id__patch",
+        "summary": "Update Schedule",
+        "operationId": "update_schedule_api_v1_groups__group_id__schedules__schedule_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -1637,7 +1522,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           },
@@ -1701,8 +1585,13 @@
         "tags": [
           "scheduling"
         ],
-        "summary": "Endpoint 4",
-        "operationId": "endpoint_4_api_v1_groups__group_id__schedule_options_generate_post",
+        "summary": "Generate",
+        "operationId": "generate_api_v1_groups__group_id__schedule_options_generate_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -1710,7 +1599,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           }
@@ -1754,8 +1642,13 @@
         "tags": [
           "scheduling"
         ],
-        "summary": "Endpoint 5",
-        "operationId": "endpoint_5_api_v1_groups__group_id__schedule_options_get",
+        "summary": "List Options",
+        "operationId": "list_options_api_v1_groups__group_id__schedule_options_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -1763,7 +1656,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           }
@@ -1778,7 +1670,7 @@
                   "items": {
                     "$ref": "#/components/schemas/ScheduleOption"
                   },
-                  "title": "Response Endpoint 5 Api V1 Groups  Group Id  Schedule Options Get"
+                  "title": "Response List Options Api V1 Groups  Group Id  Schedule Options Get"
                 }
               }
             }
@@ -1811,8 +1703,13 @@
         "tags": [
           "scheduling"
         ],
-        "summary": "Endpoint 6",
-        "operationId": "endpoint_6_api_v1_groups__group_id__schedule_options__option_id__apply_post",
+        "summary": "Apply Option",
+        "operationId": "apply_option_api_v1_groups__group_id__schedule_options__option_id__apply_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -1820,7 +1717,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           },
@@ -1874,8 +1770,13 @@
         "tags": [
           "scheduling"
         ],
-        "summary": "Endpoint 7",
-        "operationId": "endpoint_7_api_v1_groups__group_id__personal_schedule_get",
+        "summary": "Get Personal Schedule",
+        "operationId": "get_personal_schedule_api_v1_groups__group_id__personal_schedule_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -1883,7 +1784,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           }
@@ -1898,7 +1798,7 @@
                   "items": {
                     "$ref": "#/components/schemas/ScheduleItem"
                   },
-                  "title": "Response Endpoint 7 Api V1 Groups  Group Id  Personal Schedule Get"
+                  "title": "Response Get Personal Schedule Api V1 Groups  Group Id  Personal Schedule Get"
                 }
               }
             }
@@ -1929,8 +1829,14 @@
         "tags": [
           "scheduling"
         ],
-        "summary": "Endpoint 8",
-        "operationId": "endpoint_8_api_v1_groups__group_id__personal_schedule_patch",
+        "summary": "Replace Personal Schedule",
+        "description": "Atomically replace the caller's own items in the active schedule.",
+        "operationId": "replace_personal_schedule_api_v1_groups__group_id__personal_schedule_patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -1938,7 +1844,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           }
@@ -1963,7 +1868,7 @@
                   "items": {
                     "$ref": "#/components/schemas/ScheduleItem"
                   },
-                  "title": "Response Endpoint 8 Api V1 Groups  Group Id  Personal Schedule Patch"
+                  "title": "Response Replace Personal Schedule Api V1 Groups  Group Id  Personal Schedule Patch"
                 }
               }
             }
@@ -1996,8 +1901,13 @@
         "tags": [
           "scheduling"
         ],
-        "summary": "Endpoint 9",
-        "operationId": "endpoint_9_api_v1_groups__group_id__meetups_post",
+        "summary": "Create Meetup",
+        "operationId": "create_meetup_api_v1_groups__group_id__meetups_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -2005,7 +1915,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           }
@@ -2057,8 +1966,13 @@
         "tags": [
           "scheduling"
         ],
-        "summary": "Endpoint 10",
-        "operationId": "endpoint_10_api_v1_groups__group_id__meetups_get",
+        "summary": "List Meetups",
+        "operationId": "list_meetups_api_v1_groups__group_id__meetups_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -2066,7 +1980,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           }
@@ -2081,7 +1994,7 @@
                   "items": {
                     "$ref": "#/components/schemas/Meetup"
                   },
-                  "title": "Response Endpoint 10 Api V1 Groups  Group Id  Meetups Get"
+                  "title": "Response List Meetups Api V1 Groups  Group Id  Meetups Get"
                 }
               }
             }
@@ -2114,8 +2027,13 @@
         "tags": [
           "scheduling"
         ],
-        "summary": "Endpoint 11",
-        "operationId": "endpoint_11_api_v1_groups__group_id__meetups__meetup_id__patch",
+        "summary": "Update Meetup",
+        "operationId": "update_meetup_api_v1_groups__group_id__meetups__meetup_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -2123,7 +2041,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           },
@@ -2187,8 +2104,13 @@
         "tags": [
           "scheduling"
         ],
-        "summary": "Endpoint 12",
-        "operationId": "endpoint_12_api_v1_groups__group_id__meetups__meetup_id__respond_post",
+        "summary": "Respond To Meetup",
+        "operationId": "respond_to_meetup_api_v1_groups__group_id__meetups__meetup_id__respond_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -2196,7 +2118,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           },
@@ -2255,13 +2176,18 @@
         }
       }
     },
-    "/api/v1/groups/{group_id}/ai/parse-request": {
-      "post": {
+    "/api/v1/groups/{group_id}/meetup-proposals": {
+      "get": {
         "tags": [
-          "ai"
+          "scheduling"
         ],
-        "summary": "Endpoint 0",
-        "operationId": "endpoint_0_api_v1_groups__group_id__ai_parse_request_post",
+        "summary": "List Meetup Proposals",
+        "operationId": "list_meetup_proposals_api_v1_groups__group_id__meetup_proposals_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -2269,7 +2195,221 @@
             "required": true,
             "schema": {
               "type": "string",
+              "title": "Group Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MeetupChangeProposal"
+                  },
+                  "title": "Response List Meetup Proposals Api V1 Groups  Group Id  Meetup Proposals Get"
+                }
+              }
+            }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/groups/{group_id}/meetups/{meetup_id}/proposals": {
+      "post": {
+        "tags": [
+          "scheduling"
+        ],
+        "summary": "Propose Meetup Change",
+        "operationId": "propose_meetup_change_api_v1_groups__group_id__meetups__meetup_id__proposals_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Group Id"
+            }
+          },
+          {
+            "name": "meetup_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
               "format": "uuid",
+              "title": "Meetup Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MeetupProposalCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeetupChangeProposal"
+                }
+              }
+            }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/groups/{group_id}/meetup-proposals/{proposal_id}/respond": {
+      "post": {
+        "tags": [
+          "scheduling"
+        ],
+        "summary": "Respond To Meetup Proposal",
+        "operationId": "respond_to_meetup_proposal_api_v1_groups__group_id__meetup_proposals__proposal_id__respond_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Group Id"
+            }
+          },
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Proposal Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MeetupProposalResponseRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeetupChangeProposal"
+                }
+              }
+            }
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Not Implemented"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/groups/{group_id}/ai/parse-request": {
+      "post": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "Parse Request",
+        "operationId": "parse_request_api_v1_groups__group_id__ai_parse_request_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
               "title": "Group Id"
             }
           }
@@ -2323,8 +2463,13 @@
         "tags": [
           "ai"
         ],
-        "summary": "Endpoint 1",
-        "operationId": "endpoint_1_api_v1_groups__group_id__constraints_post",
+        "summary": "Create Constraint",
+        "operationId": "create_constraint_api_v1_groups__group_id__constraints_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -2332,7 +2477,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           }
@@ -2384,8 +2528,13 @@
         "tags": [
           "ai"
         ],
-        "summary": "Endpoint 2",
-        "operationId": "endpoint_2_api_v1_groups__group_id__constraints_get",
+        "summary": "List Constraints",
+        "operationId": "list_constraints_api_v1_groups__group_id__constraints_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -2393,7 +2542,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           }
@@ -2408,7 +2556,7 @@
                   "items": {
                     "$ref": "#/components/schemas/SchedulingConstraint"
                   },
-                  "title": "Response Endpoint 2 Api V1 Groups  Group Id  Constraints Get"
+                  "title": "Response List Constraints Api V1 Groups  Group Id  Constraints Get"
                 }
               }
             }
@@ -2441,8 +2589,13 @@
         "tags": [
           "ai"
         ],
-        "summary": "Endpoint 3",
-        "operationId": "endpoint_3_api_v1_groups__group_id__constraints__constraint_id__delete",
+        "summary": "Delete Constraint",
+        "operationId": "delete_constraint_api_v1_groups__group_id__constraints__constraint_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -2450,7 +2603,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           },
@@ -2502,8 +2654,13 @@
         "tags": [
           "ai"
         ],
-        "summary": "Endpoint 4",
-        "operationId": "endpoint_4_api_v1_groups__group_id__ai_suggest_schedules_post",
+        "summary": "Suggest Schedules",
+        "operationId": "suggest_schedules_api_v1_groups__group_id__ai_suggest_schedules_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -2511,7 +2668,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           }
@@ -2565,8 +2721,13 @@
         "tags": [
           "ai"
         ],
-        "summary": "Endpoint 5",
-        "operationId": "endpoint_5_api_v1_groups__group_id__ai_explain_conflict_post",
+        "summary": "Explain Conflict",
+        "operationId": "explain_conflict_api_v1_groups__group_id__ai_explain_conflict_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "group_id",
@@ -2574,7 +2735,6 @@
             "required": true,
             "schema": {
               "type": "string",
-              "format": "uuid",
               "title": "Group Id"
             }
           }
@@ -3163,6 +3323,108 @@
         ],
         "title": "Meetup"
       },
+      "MeetupChangeProposal": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "group_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Group Id"
+          },
+          "meetup_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Meetup Id"
+          },
+          "proposed_by": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Proposed By"
+          },
+          "proposed_by_name": {
+            "type": "string",
+            "title": "Proposed By Name"
+          },
+          "original_location": {
+            "type": "string",
+            "title": "Original Location"
+          },
+          "original_meetup_time": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Original Meetup Time"
+          },
+          "proposed_location": {
+            "type": "string",
+            "title": "Proposed Location"
+          },
+          "proposed_meetup_time": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Proposed Meetup Time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "accepted",
+              "rejected",
+              "superseded"
+            ],
+            "title": "Status"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "votes": {
+            "items": {
+              "$ref": "#/components/schemas/MeetupProposalVote"
+            },
+            "type": "array",
+            "title": "Votes"
+          },
+          "is_current": {
+            "type": "boolean",
+            "title": "Is Current"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "group_id",
+          "meetup_id",
+          "proposed_by",
+          "proposed_by_name",
+          "original_location",
+          "original_meetup_time",
+          "proposed_location",
+          "proposed_meetup_time",
+          "status",
+          "created_at",
+          "votes",
+          "is_current"
+        ],
+        "title": "MeetupChangeProposal"
+      },
       "MeetupCreateRequest": {
         "properties": {
           "location": {
@@ -3182,6 +3444,121 @@
           "meetup_time"
         ],
         "title": "MeetupCreateRequest"
+      },
+      "MeetupProposalCreateRequest": {
+        "properties": {
+          "location": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "meetup_time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meetup Time"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "MeetupProposalCreateRequest"
+      },
+      "MeetupProposalResponseRequest": {
+        "properties": {
+          "response": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "rejected"
+            ],
+            "title": "Response"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "response"
+        ],
+        "title": "MeetupProposalResponseRequest"
+      },
+      "MeetupProposalVote": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "User Id"
+          },
+          "user_name": {
+            "type": "string",
+            "title": "User Name"
+          },
+          "response": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "accepted",
+              "rejected"
+            ],
+            "title": "Response"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "responded_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Responded At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "user_id",
+          "user_name",
+          "response"
+        ],
+        "title": "MeetupProposalVote"
       },
       "MeetupResponse": {
         "properties": {
@@ -3846,6 +4223,12 @@
           "type"
         ],
         "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "scheme": "bearer"
       }
     }
   }

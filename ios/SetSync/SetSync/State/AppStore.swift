@@ -18,6 +18,7 @@ final class AppStore {
     var schedules: [Schedule] = []
     var personalItems: [ScheduleItem] = []
     var meetups: [Meetup] = []
+    var meetupProposals: [MeetupChangeProposal] = []
     var constraints: [SchedulingConstraint] = []
     var options: [ScheduleOption] = []
     var artistNames: [String: String] = [:]
@@ -31,9 +32,7 @@ final class AppStore {
     var savedAt: Date?
     var scope = PlanScope.group
     var tab = 0
-    var demoProposal = true
     var sheetIDs: [UUID] = []
-    var demoProposalRejected = false
     var meetupReplies: [String: String] = [:]
     private var started = false
     private var authenticated = false
@@ -91,7 +90,7 @@ final class AppStore {
     }
     func signOut() async {
         await repository.setToken(nil); authenticated = false
-        preferenceConfirmation = nil; user = nil; groups = []; festivals = []; members = []; performances = []; preferences = []; schedules = []; personalItems = []; meetups = []; invitations = []; sentInvitations = []; constraints = []; options = []; selectedGroupID = nil; browsingFestivalID = nil; errorMessage = nil; notice = nil; offline = false; savedAt = nil; meetupReplies = [:]
+        preferenceConfirmation = nil; user = nil; groups = []; festivals = []; members = []; performances = []; preferences = []; schedules = []; personalItems = []; meetups = []; meetupProposals = []; invitations = []; sentInvitations = []; constraints = []; options = []; selectedGroupID = nil; browsingFestivalID = nil; errorMessage = nil; notice = nil; offline = false; savedAt = nil; meetupReplies = [:]
         if !isDemo { artistNames = [:]; stageNames = [:]; userNames = [:] }
         try? FileManager.default.removeItem(at: cacheURL)
     }
@@ -112,7 +111,7 @@ final class AppStore {
         // Never show a previous group's private plan under the new group title.
         clearSelection(); try await loadSelection()
     }
-    private func clearSelection() { preferenceConfirmation = nil; performances = []; members = []; preferences = []; schedules = []; personalItems = []; meetups = []; constraints = []; options = []; sentInvitations = []; meetupReplies = [:] }
+    private func clearSelection() { preferenceConfirmation = nil; performances = []; members = []; preferences = []; schedules = []; personalItems = []; meetups = []; meetupProposals = []; constraints = []; options = []; sentInvitations = []; meetupReplies = [:] }
     func loadSelection() async throws {
         if let festivalID = festival?.id { performances = try await repository.performances(festivalID: festivalID) }
         guard selectedGroupID != nil else { return }
@@ -123,9 +122,10 @@ final class AppStore {
         async let personal: [ScheduleItem] = repository.execute(APIRequest(path + "/personal-schedule"))
         async let meets: [Meetup] = repository.execute(APIRequest(path + "/meetups"))
         async let savedOptions: [ScheduleOption] = repository.execute(APIRequest(path + "/schedule-options"))
+        async let proposals: [MeetupChangeProposal] = repository.execute(APIRequest(path + "/meetup-proposals"))
         async let inputs: [SchedulingConstraint] = repository.execute(APIRequest(path + "/constraints"))
-        let result = try await (ms, ps, ss, personal, meets, inputs, savedOptions)
-        members = result.0; preferences = result.1; schedules = result.2; personalItems = result.3; meetups = result.4; constraints = result.5; options = result.6
+        let result = try await (ms, ps, ss, personal, meets, inputs, savedOptions, proposals)
+        members = result.0; preferences = result.1; schedules = result.2; personalItems = result.3; meetups = result.4; constraints = result.5; options = result.6; meetupProposals = result.7
         if let active = activeSchedule {
             let detail: Schedule = try await repository.execute(APIRequest(path + "/schedules/" + active.id))
             if let index = schedules.firstIndex(where: { $0.id == detail.id }) {
@@ -246,9 +246,31 @@ final class AppStore {
     func saveMeetup(existing: Meetup?, location: String, date: Date) async throws {
         try requireOnline()
         let result: Meetup
-        if let existing { result = try await repository.execute(try .write(groupPath + "/meetups/" + existing.id, method: "PATCH", MeetupUpdateRequest(location: location, meetupTime: FestivalClock.iso(date), status: nil))) }
-        else { result = try await repository.execute(try .write(groupPath + "/meetups", MeetupCreateRequest(location: location, meetupTime: FestivalClock.iso(date)))) }
-        meetups.removeAll { $0.id == result.id }; meetups.append(result); notice = "Meetup shared with the group"
+        if let existing {
+            let proposal: MeetupChangeProposal = try await repository.execute(try .write(groupPath + "/meetups/\(existing.id)/proposals", MeetupProposalCreateRequest(location: location, meetupTime: FestivalClock.iso(date))))
+            meetupProposals.removeAll { $0.id == proposal.id }; meetupProposals.append(proposal)
+            if proposal.status == "accepted" { try await refreshMeetupState() }
+            notice = proposal.status == "accepted" ? "Everyone accepted. Meetup updated." : "Change proposed. The current meetup stays in place until everyone accepts."
+        } else {
+            result = try await repository.execute(try .write(groupPath + "/meetups", MeetupCreateRequest(location: location, meetupTime: FestivalClock.iso(date))))
+            meetups.append(result); notice = "Meetup shared with the group"
+        }
+    }
+    func refreshMeetupState() async throws {
+        try requireOnline()
+        async let proposed: [MeetupChangeProposal] = repository.execute(APIRequest(groupPath + "/meetup-proposals"))
+        async let current: [Meetup] = repository.execute(APIRequest(groupPath + "/meetups"))
+        let (proposals, meetups) = try await (proposed, current)
+        self.meetupProposals = proposals; self.meetups = meetups
+    }
+    func respondToProposal(_ proposal: MeetupChangeProposal, accept: Bool, note: String? = nil) async throws {
+        try requireOnline()
+        let result: MeetupChangeProposal = try await repository.execute(try .write(groupPath + "/meetup-proposals/\(proposal.id)/respond", MeetupProposalResponseRequest(response: accept ? "accepted" : "rejected", note: note?.nonempty)))
+        meetupProposals.removeAll { $0.id == result.id }; meetupProposals.append(result)
+        // Read the persisted current meetup after voting; never apply a local guess.
+        meetups = try await repository.execute(APIRequest(groupPath + "/meetups"))
+        if result.status == "accepted" { meetupReplies.removeValue(forKey: result.meetupId) }
+        notice = result.status == "rejected" ? "Proposal rejected. Original meetup kept." : result.status == "accepted" ? "Everyone accepted. Meetup updated." : "Your acceptance was saved. Waiting for the group."
     }
     func respond(_ meetup: Meetup, response: String) async throws {
         try requireOnline()
@@ -257,7 +279,7 @@ final class AppStore {
     }
     func saveOffline() throws {
         guard let user else { return }
-        let snapshot = SavedFestival(savedAt: Date(), user: user, festivals: festivals, groups: groups, selectedGroupID: selectedGroupID, performances: performances, preferences: preferences, members: members, schedules: schedules, personalItems: personalItems, meetups: meetups, artistNames: artistNames, stageNames: stageNames, userNames: userNames)
+        let snapshot = SavedFestival(savedAt: Date(), user: user, festivals: festivals, groups: groups, selectedGroupID: selectedGroupID, performances: performances, preferences: preferences, members: members, schedules: schedules, personalItems: personalItems, meetups: meetups, meetupProposals: meetupProposals, artistNames: artistNames, stageNames: stageNames, userNames: userNames)
         try FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(snapshot).write(to: cacheURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         var url = cacheURL; var values = URLResourceValues(); values.isExcludedFromBackup = true; try url.setResourceValues(values)
@@ -265,7 +287,7 @@ final class AppStore {
     }
     func openSavedCopy() throws {
         let s = try JSONDecoder().decode(SavedFestival.self, from: Data(contentsOf: cacheURL))
-        user = s.user; festivals = s.festivals; groups = s.groups; selectedGroupID = s.selectedGroupID; performances = s.performances; preferences = s.preferences; members = s.members; schedules = s.schedules; personalItems = s.personalItems; meetups = s.meetups; artistNames = s.artistNames; stageNames = s.stageNames; userNames = s.userNames; savedAt = s.savedAt; offline = true; errorMessage = nil
+        user = s.user; festivals = s.festivals; groups = s.groups; selectedGroupID = s.selectedGroupID; performances = s.performances; preferences = s.preferences; members = s.members; schedules = s.schedules; personalItems = s.personalItems; meetups = s.meetups; meetupProposals = s.meetupProposals ?? []; artistNames = s.artistNames; stageNames = s.stageNames; userNames = s.userNames; savedAt = s.savedAt; offline = true; errorMessage = nil
     }
     func observeConnectivity() {
         guard !isDemo, monitor == nil else { return }
@@ -285,7 +307,6 @@ final class AppStore {
         guard let mock = repository as? MockRepository else { return }
         await mock.reset(scenario)
         clearSelection(); selectedGroupID = nil
-        demoProposal = scenario == .baseline; demoProposalRejected = false
         try await refresh(); notice = "Demo starting point: \(scenario.rawValue)"
     }
     func reconnect() async throws {
