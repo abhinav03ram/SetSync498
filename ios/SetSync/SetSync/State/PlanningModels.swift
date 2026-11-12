@@ -25,6 +25,7 @@ struct SavedFestival: Codable {
     var schedules: [Schedule]
     var personalItems: [ScheduleItem]
     var meetups: [Meetup]
+    var meetupProposals: [MeetupChangeProposal]? = nil
     var artistNames: [String: String]
     var stageNames: [String: String]
     var userNames: [String: String]

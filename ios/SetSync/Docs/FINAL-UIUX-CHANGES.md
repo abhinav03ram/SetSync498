@@ -17,7 +17,7 @@ The findings also mention uncertainty after group creation (slide 8): successful
 - The API has separate constraint-save and generation endpoints. A workflow tracks saved inputs so retries do not duplicate them after generation failure. Edit reviewed inputs removes only that request's persisted inputs before allowing corrections; unrelated constraints remain.
 - Invitations and removals likewise use separate existing endpoints. Successfully completed operations are removed from the draft; a failed request leaves only the remaining work selected for retry. This is one UI confirmation, not a claim of a server-side atomic batch.
 - Self/organizer removal stays protected. No new backend endpoints or schema changes were introduced.
-- Existing API limitations around contact lookup, invitation links and meetup proposals remain documented in UI-IMPLEMENTATION.md. No nonexistent invitation-link action was added from the prototype screenshots.
+- Existing API limitations around contact lookup and invitation links remain documented in UI-IMPLEMENTATION.md. No nonexistent invitation-link action was added from the prototype screenshots.
 
 ## Validation
 

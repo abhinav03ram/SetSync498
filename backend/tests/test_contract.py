@@ -19,11 +19,11 @@ def example(schema):
     if schema.get("format") == "date": return "2026-11-12"
     return "example-password"
 
-def test_all_feature_placeholders(client):
+def test_protected_operations_require_authentication(client):
     spec = app.openapi()
     count = 0
     for path, operations in spec["paths"].items():
-        if path.endswith("health"): continue
+        if path.endswith(("health", "auth/register", "auth/login", "spotify/callback")): continue
         for method, operation in operations.items():
             url = path
             params = {}
@@ -35,6 +35,6 @@ def test_all_feature_placeholders(client):
             if "requestBody" in operation:
                 kwargs["json"] = example(operation["requestBody"]["content"]["application/json"]["schema"])
             response = client.request(method, url, **kwargs)
-            assert response.status_code == 501, (method, url, response.text)
+            assert response.status_code == 401, (method, url, response.text)
             count += 1
     assert count == 47

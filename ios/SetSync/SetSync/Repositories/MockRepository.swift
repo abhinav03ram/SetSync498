@@ -7,8 +7,8 @@ actor MockRepository: SetSyncRepository {
     func setToken(_ token: String?) {}
     func reset(_ scenario: DemoScenario) {
         tables = DemoFixture.tables()
-        if scenario == .noGroup { tables["groups"] = []; tables["members"] = []; tables["schedules"] = []; tables["meetups"] = []; return }
-        if scenario == .noPlan { tables["schedules"] = []; tables["meetups"] = []; return }
+        if scenario == .noGroup { tables["groups"] = []; tables["members"] = []; tables["schedules"] = []; tables["meetups"] = []; tables["proposals"] = []; return }
+        if scenario == .noPlan { tables["schedules"] = []; tables["meetups"] = []; tables["proposals"] = []; return }
         if scenario == .walking || scenario == .overlap {
             let indices = scenario == .walking ? [41,42,43,47] : [40,41,47]
             var items = indices.enumerated().map { offset, index -> [String: Any] in
@@ -94,6 +94,31 @@ actor MockRepository: SetSyncRepository {
         if parts.count == 2 { return try one("groups", "id", group) }
         let area = parts[2]
         switch area {
+        case "meetup-proposals":
+            if parts.count == 3 { return rows("proposals", "group_id", group) }
+            guard parts.last == "respond", let index = tables["proposals"]?.firstIndex(where: { $0["id"] as? String == parts[3] && $0["group_id"] as? String == group }) else { throw fail("Proposal not found") }
+            var proposal = tables["proposals"]![index]
+            var votes = proposal["votes"] as! [[String: Any]]
+            guard let voter = votes.firstIndex(where: { $0["user_id"] as? String == DemoFixture.userID }) else { throw fail("Not eligible to vote") }
+            let response = body["response"] as? String ?? ""
+            guard ["accepted", "rejected"].contains(response) else { throw fail("Invalid response") }
+            if proposal["status"] as? String != "pending" {
+                if votes[voter]["response"] as? String == response { return proposal }
+                throw fail("Proposal already resolved")
+            }
+            guard votes[voter]["response"] as? String == "pending" else { throw fail("Vote already submitted") }
+            votes[voter]["response"] = response; votes[voter]["responded_at"] = now; votes[voter]["note"] = body["note"] ?? NSNull()
+            proposal["votes"] = votes
+            if response == "rejected" { proposal["status"] = "rejected"; proposal["resolved_at"] = now }
+            else if votes.allSatisfy({ $0["response"] as? String == "accepted" }) {
+                proposal["status"] = "accepted"; proposal["resolved_at"] = now
+                if let meetup = tables["meetups"]?.firstIndex(where: { $0["id"] as? String == proposal["meetup_id"] as? String }) {
+                    tables["meetups"]![meetup]["location"] = proposal["proposed_location"]
+                    tables["meetups"]![meetup]["meetup_time"] = proposal["proposed_meetup_time"]
+                }
+            }
+            proposal["is_current"] = proposal["status"] as? String == "pending"
+            tables["proposals"]![index] = proposal; return proposal
         case "members":
             if r.method == "DELETE", parts.count == 4 { tables["members"]?.removeAll { $0["group_id"] as? String == group && $0["user_id"] as? String == parts[3] }; return NSNull() }
             return rows("members", "group_id", group)
@@ -150,6 +175,19 @@ actor MockRepository: SetSyncRepository {
             if parts.last == "suggest-schedules" { let options = try DemoFixture.options(group: group); tables["options"] = options; return ["options": options] }
             return ["explanation": "The two full sets overlap. Keep your higher-priority set and choose the later Echo performance. Walking estimates are approximate; published performance times stay unchanged."]
         case "meetups":
+            if parts.last == "proposals", parts.count == 5 {
+                let meetup = try one("meetups", "id", parts[3])
+                guard !tables["proposals", default: []].contains(where: { $0["meetup_id"] as? String == parts[3] && $0["status"] as? String == "pending" }) else { throw fail("A proposal is already pending") }
+                let location = body["location"] as? String ?? meetup["location"] as! String
+                let time = body["meetup_time"] as? String ?? meetup["meetup_time"] as! String
+                guard location != meetup["location"] as? String || time != meetup["meetup_time"] as? String else { throw fail("Propose a different time or place") }
+                let votes: [[String: Any]] = rows("members", "group_id", group).map { member in
+                    let user = member["user_id"] as! String
+                    return ["user_id": user, "user_name": DemoFixture.people[user] ?? "Member", "response": user == DemoFixture.userID ? "accepted" : "pending", "note": NSNull(), "responded_at": user == DemoFixture.userID ? now as Any : NSNull()]
+                }
+                let proposal: [String: Any] = ["id": id, "group_id": group, "meetup_id": parts[3], "proposed_by": DemoFixture.userID, "proposed_by_name": "Alex", "original_location": meetup["location"]!, "original_meetup_time": meetup["meetup_time"]!, "proposed_location": location, "proposed_meetup_time": time, "is_current": true, "status": "pending", "created_at": now, "resolved_at": NSNull(), "votes": votes]
+                tables["proposals", default: []].append(proposal); return proposal
+            }
             if parts.count == 3 {
                 if r.method == "POST" { var row = body; row["id"] = id; row["group_id"] = group; row["created_by"] = DemoFixture.userID; row["status"] = "planned"; tables["meetups", default: []].append(row); return row }
                 return rows("meetups", "group_id", group)
@@ -197,6 +235,7 @@ enum DemoFixture {
             "preferences": [31,33,36].map { ["id": id(100+$0), "group_id": groupID, "user_id": userID, "artist_id": id($0), "priority": "must_see"] },
             "schedules": [["id": scheduleID, "group_id": groupID, "name": "Saturday together", "created_by": userID, "created_at": now, "is_active": true, "items": planItems(schedule: scheduleID)]],
             "meetups": [["id": id(90), "group_id": groupID, "location": "Fountain — east side", "meetup_time": timestamp("20:00"), "created_by": id(2), "status": "planned"]],
+            "proposals": [["id": id(300), "group_id": groupID, "meetup_id": id(90), "proposed_by": id(2), "proposed_by_name": "Sam", "original_location": "Fountain — east side", "original_meetup_time": timestamp("20:00"), "proposed_location": "Main Entrance", "proposed_meetup_time": timestamp("20:30"), "is_current": true, "status": "pending", "created_at": now, "resolved_at": NSNull(), "votes": people.keys.sorted().map { user -> [String: Any] in ["user_id": user, "user_name": people[user]!, "response": user == id(2) ? "accepted" : "pending", "note": NSNull(), "responded_at": user == id(2) ? now as Any : NSNull()] }]],
             "invitations": [], "options": [], "constraints": []
         ]
     }

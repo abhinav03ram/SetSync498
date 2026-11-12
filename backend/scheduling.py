@@ -298,9 +298,15 @@ def list_meetups(group_id: UUID, user=Depends(require_member), db=Depends(get_db
 
 @router.patch("/groups/{group_id}/meetups/{meetup_id}", response_model=Meetup)
 def update_meetup(group_id: UUID, meetup_id: UUID, body: MeetupUpdateRequest, user=Depends(require_member), db=Depends(get_db)):
+    db.execute('BEGIN IMMEDIATE')
     row = load_meetup(db, group_id, meetup_id)
     if row["created_by"] != str(user["id"]) and not is_group_creator(db, group_id, user["id"]):
         raise HTTPException(403, "Only the meetup's author or the group creator can edit it")
+    pending = db.execute("SELECT 1 FROM meetup_change_proposals WHERE meetup_id=? AND status='pending'", (row['id'],)).fetchone()
+    if pending and (body.location is not None or body.meetup_time is not None):
+        raise HTTPException(409, "Resolve the pending proposal before directly editing this meetup")
+    if body.status is not None and body.status != 'planned':
+        db.execute("UPDATE meetup_change_proposals SET status='superseded', resolved_at=? WHERE meetup_id=? AND status='pending'", (now(), row['id']))
     location = clean_text(body.location, "location") if body.location is not None else None
     if location is not None:
         db.execute("UPDATE meetups SET location=? WHERE id=?", (location, row["id"]))
@@ -319,3 +325,101 @@ def respond_to_meetup(group_id: UUID, meetup_id: UUID, body: MeetupResponseReque
     db.execute("INSERT INTO meetup_responses (meetup_id, user_id, response) VALUES (?,?,?) "
                "ON CONFLICT(meetup_id, user_id) DO UPDATE SET response=excluded.response", (row["id"], str(user["id"]), body.response))
     return MeetupResponse(meetup_id=row["id"], user_id=str(user["id"]), response=body.response)
+
+# ---------------------------------------------------- meetup change proposals
+
+def proposal_view(db, group_id, proposal_id):
+    row = db.execute("""SELECT p.*, m.group_id, u.name AS proposed_by_name
+        FROM meetup_change_proposals p JOIN meetups m ON m.id=p.meetup_id
+        JOIN users u ON u.id=p.proposed_by WHERE p.id=? AND m.group_id=?""",
+        (str(proposal_id), str(group_id))).fetchone()
+    if row is None:
+        raise HTTPException(404, "Meetup proposal not found in this group")
+    result = dict(row)
+    meetup = load_meetup(db, group_id, row['meetup_id'])
+    result['is_current'] = row['status'] == 'pending' and proposal_is_current(db, row, meetup)
+    result['votes'] = [dict(v) for v in db.execute("""SELECT v.user_id, u.name AS user_name,
+        v.response, v.note, v.responded_at FROM meetup_proposal_votes v
+        JOIN users u ON u.id=v.user_id WHERE v.proposal_id=? ORDER BY v.user_id""", (row['id'],))]
+    return MeetupChangeProposal.model_validate(result)
+
+
+def proposal_is_current(db, proposal, meetup):
+    electorate = {r['user_id'] for r in db.execute('SELECT user_id FROM meetup_proposal_votes WHERE proposal_id=?', (proposal['id'],))}
+    members = {r['user_id'] for r in db.execute('SELECT user_id FROM group_members WHERE group_id=?', (meetup['group_id'],))}
+    return (meetup['status'] == 'planned' and proposal['original_location'] == meetup['location']
+            and parse_time(proposal['original_meetup_time']) == parse_time(meetup['meetup_time']) and electorate == members)
+
+
+def apply_approved_proposal(db, proposal):
+    db.execute('UPDATE meetups SET location=?, meetup_time=? WHERE id=?',
+               (proposal['proposed_location'], proposal['proposed_meetup_time'], proposal['meetup_id']))
+    # Attendance confirmations refer to the old time/place, and need reconfirmation.
+    db.execute('DELETE FROM meetup_responses WHERE meetup_id=?', (proposal['meetup_id'],))
+    db.execute("UPDATE meetup_change_proposals SET status='accepted', resolved_at=? WHERE id=?", (now(), proposal['id']))
+
+
+@router.get('/groups/{group_id}/meetup-proposals', response_model=list[MeetupChangeProposal])
+def list_meetup_proposals(group_id: UUID, user=Depends(require_member), db=Depends(get_db)):
+    ids = [r['id'] for r in db.execute('''SELECT p.id FROM meetup_change_proposals p
+        JOIN meetups m ON m.id=p.meetup_id WHERE m.group_id=? ORDER BY p.created_at, p.rowid''', (str(group_id),))]
+    return [proposal_view(db, group_id, proposal_id) for proposal_id in ids]
+
+
+@router.post('/groups/{group_id}/meetups/{meetup_id}/proposals', response_model=MeetupChangeProposal)
+def propose_meetup_change(group_id: UUID, meetup_id: UUID, body: MeetupProposalCreateRequest,
+                          user=Depends(require_member), db=Depends(get_db)):
+    db.execute('BEGIN IMMEDIATE')
+    meetup = load_meetup(db, group_id, meetup_id)
+    if meetup['status'] != 'planned':
+        raise HTTPException(409, 'Only planned meetups can receive proposals')
+    location = clean_text(body.location, 'location') if body.location is not None else meetup['location']
+    time = iso(body.meetup_time) if body.meetup_time is not None else meetup['meetup_time']
+    if location == meetup['location'] and parse_time(time) == parse_time(meetup['meetup_time']):
+        raise HTTPException(422, 'Propose a different time or location')
+    pending = db.execute("SELECT * FROM meetup_change_proposals WHERE meetup_id=? AND status='pending'", (str(meetup_id),)).fetchone()
+    if pending:
+        if proposal_is_current(db, pending, meetup):
+            raise HTTPException(409, 'This meetup already has a pending proposal')
+        db.execute("UPDATE meetup_change_proposals SET status='superseded', resolved_at=? WHERE id=?", (now(), pending['id']))
+    proposal_id, created = str(uuid4()), now()
+    db.execute('''INSERT INTO meetup_change_proposals
+        (id,meetup_id,proposed_by,original_location,original_meetup_time,proposed_location,proposed_meetup_time,status,created_at)
+        VALUES (?,?,?,?,?,?,?,'pending',?)''',
+        (proposal_id, str(meetup_id), str(user['id']), meetup['location'], meetup['meetup_time'], location, time, created))
+    electorate = [r['user_id'] for r in db.execute('SELECT user_id FROM group_members WHERE group_id=?', (str(group_id),))]
+    db.executemany('INSERT INTO meetup_proposal_votes VALUES (?,?,?,?,?)',
+        [(proposal_id, member, 'accepted' if member == str(user['id']) else 'pending', None,
+          created if member == str(user['id']) else None) for member in electorate])
+    if len(electorate) == 1:
+        apply_approved_proposal(db, db.execute('SELECT * FROM meetup_change_proposals WHERE id=?', (proposal_id,)).fetchone())
+    return proposal_view(db, group_id, proposal_id)
+
+
+@router.post('/groups/{group_id}/meetup-proposals/{proposal_id}/respond', response_model=MeetupChangeProposal)
+def respond_to_meetup_proposal(group_id: UUID, proposal_id: UUID, body: MeetupProposalResponseRequest,
+                              user=Depends(require_member), db=Depends(get_db)):
+    db.execute('BEGIN IMMEDIATE')
+    view = proposal_view(db, group_id, proposal_id)  # Group isolation before any write.
+    proposal = db.execute('SELECT * FROM meetup_change_proposals WHERE id=?', (str(proposal_id),)).fetchone()
+    vote = db.execute('SELECT * FROM meetup_proposal_votes WHERE proposal_id=? AND user_id=?', (str(proposal_id), str(user['id']))).fetchone()
+    if vote is None:
+        raise HTTPException(403, 'You were not a member when this proposal was created')
+    if proposal['status'] != 'pending':
+        if proposal['status'] in ('accepted', 'rejected') and vote['response'] == body.response:
+            return view  # Network retries cannot apply/reject a proposal twice.
+        raise HTTPException(409, 'This proposal has already been resolved')
+    meetup = load_meetup(db, group_id, proposal['meetup_id'])
+    if not proposal_is_current(db, proposal, meetup):
+        raise HTTPException(409, 'Meetup or group membership changed. Create a new proposal.')
+    if vote['response'] != 'pending':
+        if vote['response'] == body.response:
+            return view
+        raise HTTPException(409, 'Your proposal vote has already been submitted')
+    db.execute('UPDATE meetup_proposal_votes SET response=?, note=?, responded_at=? WHERE proposal_id=? AND user_id=?',
+               (body.response, body.note, now(), str(proposal_id), str(user['id'])))
+    if body.response == 'rejected':
+        db.execute("UPDATE meetup_change_proposals SET status='rejected', resolved_at=? WHERE id=?", (now(), str(proposal_id)))
+    elif not db.execute("SELECT 1 FROM meetup_proposal_votes WHERE proposal_id=? AND response!='accepted'", (str(proposal_id),)).fetchone():
+        apply_approved_proposal(db, proposal)
+    return proposal_view(db, group_id, proposal_id)

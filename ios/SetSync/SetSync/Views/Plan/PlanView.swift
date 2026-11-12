@@ -5,7 +5,7 @@ struct PlanView: View {
     @State private var options = false
     @State private var editEntry: PersonalEditEntry?
     @State private var meetup = false
-    @State private var proposal = false
+    @State private var selectedProposal: MeetupChangeProposal?
     @State private var manual = false
     @State private var planName = "My festival plan"
     @State private var fixing = false
@@ -24,6 +24,13 @@ struct PlanView: View {
                 PrimaryButton(title: "Go to groups") { store.tab = 2 }
             } else {
                 Picker("Plan scope", selection: $store.scope) { ForEach(PlanScope.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
+                    ForEach(store.meetupProposals.filter { $0.status == "pending" }) { proposal in
+                        Card {
+                            Label("\(proposal.proposedByName) proposed a meetup change", systemImage: "envelope.badge").font(.headline)
+                            Text("The current meetup stays in place until everyone accepts.").font(.subheadline).foregroundStyle(.secondary)
+                            Button("Review proposal") { selectedProposal = proposal }
+                        }
+                    }
                 if store.activeSchedule == nil {
                     Card {
                         EmptyState(symbol: "sparkles", title: "Your best day starts here", message: "Generate options from everyone’s preferences, or describe what you need first.")
@@ -37,13 +44,6 @@ struct PlanView: View {
                             Label("\(issues.count) timing \(issues.count == 1 ? "problem" : "problems")", systemImage: "exclamationmark.triangle").font(.headline)
                             Text(issues.first!.overlap ? "Two full sets overlap in your plan." : "Allow more walking time between stages.").foregroundStyle(.secondary)
                             Button("Review fixes") { fixing = true }.disabled(store.offline)
-                        }
-                    }
-                    if store.isDemo && store.demoProposal && !store.demoProposalRejected && !store.meetups.isEmpty {
-                        Card {
-                            Label("Sam proposed a meetup change", systemImage: "envelope.badge").font(.headline)
-                            Text("Review the new time and place before accepting.").font(.subheadline).foregroundStyle(.secondary)
-                            Button("Review proposal") { proposal = true }.disabled(!store.writable)
                         }
                     }
                     ViewThatFits(in: .horizontal) {
@@ -61,7 +61,7 @@ struct PlanView: View {
                     } else { Card { Text("Nothing else scheduled").font(.headline); Text("Add a performance or enjoy some free time.").font(.subheadline).foregroundStyle(.secondary) } }
                     HStack { Eyebrow("Next meetup"); Spacer(); Button { meetup = true } label: { Image(systemName: "plus.circle") }.accessibilityLabel("Create meetup").disabled(!store.writable) }
                     if let nextMeetup = store.meetups.filter({ $0.status == "planned" }).sorted(by: { $0.meetupTime < $1.meetupTime }).first {
-                        NavigationLink { MeetupDetailView(meetupID: nextMeetup.id) } label: { Card { ActionRow(title: "\(FestivalClock.time(nextMeetup.meetupTime)) · \(nextMeetup.location)", subtitle: store.demoProposalRejected ? "Original meetup kept" : "Shared with your group") } }.buttonStyle(.plain)
+                        NavigationLink { MeetupDetailView(meetupID: nextMeetup.id) } label: { Card { ActionRow(title: "\(FestivalClock.time(nextMeetup.meetupTime)) · \(nextMeetup.location)", subtitle: "Shared with your group") } }.buttonStyle(.plain)
                     } else { Card { Text("None planned").font(.headline); Text("Split up for a set? Pick a place to reunite.").font(.subheadline).foregroundStyle(.secondary); Button("Add meetup") { meetup = true }.disabled(!store.writable) } }
                     NavigationLink { MeetupListView() } label: { Label("All group meetups", systemImage: "mappin.and.ellipse") }
                     Eyebrow("Agenda · \(store.scope == .mine ? "my plan" : "group")")
@@ -87,7 +87,7 @@ struct PlanView: View {
             .sheet(isPresented: $options) { ScheduleOptionsView { options = false } }
             .sheet(item: $editEntry) { entry in PersonalPlanEditor(selectedItem: entry.item, adding: entry.isAdd) }
             .sheet(isPresented: $meetup) { MeetupForm() }
-            .sheet(isPresented: $proposal) { MeetupProposalView() }
+            .sheet(item: $selectedProposal) { MeetupProposalView(proposalID: $0.id) }
             .sheet(isPresented: $fixing) { TimingFixView(walkMinutes: walkingMinutes) }
             .alert("Create an empty plan", isPresented: $manual) {
                 TextField("Plan name", text: $planName)

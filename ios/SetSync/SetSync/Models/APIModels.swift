@@ -239,3 +239,35 @@ struct SpotifyConnectResponse: Codable, Sendable {
 struct SpotifyImportRequest: Codable, Sendable {
     let artistIds: [String]
 }
+
+struct MeetupProposalVote: Codable, Sendable {
+    let userId: String
+    let userName: String
+    let response: String
+    let note: String?
+    let respondedAt: String?
+}
+struct MeetupChangeProposal: Codable, Identifiable, Sendable {
+    let id: String
+    let groupId: String
+    let meetupId: String
+    let proposedBy: String
+    let proposedByName: String
+    let originalLocation: String
+    let originalMeetupTime: String
+    let proposedLocation: String
+    let proposedMeetupTime: String
+    let status: String
+    let createdAt: String
+    let resolvedAt: String?
+    let votes: [MeetupProposalVote]
+    let isCurrent: Bool
+}
+struct MeetupProposalCreateRequest: Codable, Sendable {
+    let location: String?
+    let meetupTime: String?
+}
+struct MeetupProposalResponseRequest: Codable, Sendable {
+    let response: String
+    let note: String?
+}

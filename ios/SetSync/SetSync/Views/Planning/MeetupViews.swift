@@ -7,7 +7,7 @@ struct MeetupForm: View {
     @State private var review = false
     private let landmarks = ["Fountain — east side", "Fountain — west side", "Main Entrance", "Grove Stage — gate"]
     var body: some View {
-        SheetShell(title: existing == nil ? "New meetup" : "Edit meetup") {
+        SheetShell(title: existing == nil ? "New meetup" : "Propose a change") {
             Form {
                 Section("Where") {
                     ForEach(landmarks, id: \.self) { place in Button { location = place } label: { HStack { Text(place); Spacer(); if location == place { Image(systemName: "checkmark") } } } }
@@ -16,7 +16,7 @@ struct MeetupForm: View {
                 Section("When · Eastern Time") { DatePicker("Meetup time", selection: $date); Text("Choose a time after your sets end, allowing time to walk. Arrival is not tracked.").font(.caption) }
                 Section("Shared with your group") {
                     ForEach(store.members.filter { $0.userId != store.user?.id }, id: \.userId) { Text(store.person($0.userId)) }
-                    Text("Everyone in the group can respond. Your performance attendance stays unchanged.").font(.caption)
+                    Text(existing == nil ? "Everyone in the group can respond. Your performance attendance stays unchanged." : "The current meetup stays in place. Any rejection keeps it unchanged; everyone must accept to apply your change.").font(.caption)
                 }
                 Section { PrimaryButton(title: "Review meetup", enabled: store.writable && location.nonempty != nil) { review = true } }
             }.environment(\.timeZone, FestivalClock.zone)
@@ -33,16 +33,16 @@ struct MeetupReviewView: View {
     @State private var shared = false
     var body: some View {
         Screen {
-            StatusBanner(title: shared ? "Meetup shared" : "Group meetup · preview", message: "Your plan and the group’s performances stay the same.", symbol: "person.2")
+            StatusBanner(title: shared ? (existing == nil ? "Meetup shared" : "Change proposed") : "Group meetup · preview", message: "Your plan and the group’s performances stay the same.", symbol: "person.2")
             Card {
                 Eyebrow(existing == nil ? "New meetup" : "Updated meetup")
                 Text(location).font(.title2.bold())
                 Text("\(FestivalClock.day(FestivalClock.iso(date))) · \(FestivalClock.time(FestivalClock.iso(date)))").font(.headline)
                 Text("Shared with: " + store.members.filter { $0.userId != store.user?.id }.map { store.person($0.userId) }.joined(separator: ", ")).foregroundStyle(.secondary)
             }
-            if existing != nil && !store.isDemo { StatusBanner(title: "This updates the shared meetup directly", message: "The current API has no proposal or group approval endpoint. Members can reply to the updated meetup.", symbol: "info.circle") }
-            if !shared { PrimaryButton(title: existing == nil ? "Share meetup" : "Save shared meetup", enabled: store.writable) { Task { if await store.perform({ try await store.saveMeetup(existing: existing, location: location, date: date) }) { shared = true } } } }
-            else { Label("Group members can now respond", systemImage: "checkmark.circle.fill").foregroundStyle(SetSyncStyle.accent) }
+            if existing != nil { StatusBanner(title: "Proposal · not applied", message: "Everyone must accept before the time or place changes. Any rejection keeps the original meetup.", symbol: "envelope") }
+            if !shared { PrimaryButton(title: existing == nil ? "Share meetup" : "Propose change", enabled: store.writable) { Task { if await store.perform({ try await store.saveMeetup(existing: existing, location: location, date: date) }) { shared = true } } } }
+            else { Label(existing == nil ? "Group members can now respond" : "Group members can now review your proposal", systemImage: "checkmark.circle.fill").foregroundStyle(SetSyncStyle.accent) }
         }.navigationTitle("Review change").navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -76,36 +76,55 @@ struct MeetupDetailView: View {
                     Text("Use the festival’s official map for directions. Meet beside a recognizable landmark and allow time to walk.").font(.subheadline).foregroundStyle(.secondary)
                 }
                 if store.offline { StatusBanner(title: "Saved meetup", message: "Recent replies and changes may not appear in this copy.", symbol: "wifi.slash") }
-                if meetup.createdBy == store.user?.id || store.isOrganizer { Button("Edit meetup") { edit = true }.disabled(!store.writable) }
+                ForEach(store.meetupProposals.filter { $0.meetupId == meetup.id }) { proposal in
+                    NavigationLink { MeetupProposalContent(proposalID: proposal.id) } label: { Card { ActionRow(title: proposal.status == "pending" ? "Review proposed change" : "Proposal \(proposal.status)", subtitle: "From \(proposal.proposedByName)") } }.buttonStyle(.plain)
+                }
+                Button("Propose a time or place change") { edit = true }.disabled(!store.writable || store.meetupProposals.contains { $0.meetupId == meetup.id && $0.status == "pending" && $0.isCurrent })
             } else { EmptyState(symbol: "mappin.slash", title: "Meetup unavailable", message: "Refresh the group to get the latest meetups.") }
         }.navigationTitle("Meetup").navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $edit) { if let meetup { MeetupForm(existing: meetup) } }
     }
     private func respond(_ meetup: Meetup, _ value: String) { Task { await store.perform { try await store.respond(meetup, response: value) } } }
 }
-/// The prototype has proposal acceptance, but the shared REST contract does not.
-/// This separate, visibly labeled demo never sends an invented production request.
 struct MeetupProposalView: View {
+    let proposalID: String
+    var body: some View { SheetShell(title: "Meetup proposal") { MeetupProposalContent(proposalID: proposalID) } }
+}
+struct MeetupProposalContent: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
+    let proposalID: String
     @State private var rejecting = false
+    @State private var note = ""
+    private var proposal: MeetupChangeProposal? { store.meetupProposals.first { $0.id == proposalID } }
     var body: some View {
-        SheetShell(title: "Meetup proposal") {
-            Screen {
-                StatusBanner(title: "Demo proposal from Sam · not applied", message: "Proposal approval is a prototype-only flow until the API provides proposal endpoints.", symbol: "envelope")
-                Card { Eyebrow("Current"); Text("8:00 pm · Fountain — east side").font(.headline) }
-                Card { Eyebrow("Proposed by Sam"); Text("8:30 pm · Main Entrance").font(.headline); Text("Under the arch").foregroundStyle(.secondary) }
-                Text("Nothing changes until you accept. Rejecting keeps the current meetup.").foregroundStyle(.secondary)
-                HStack {
-                    Button("Reject", role: .destructive) { rejecting = true }.buttonStyle(.bordered)
-                    PrimaryButton(title: "Accept demo change", enabled: store.writable && store.isDemo) {
-                        Task { if let meetup = store.meetups.first { if await store.perform({ try await store.saveMeetup(existing: meetup, location: "Main Entrance", date: FestivalClock.date(DemoFixture.timestamp("20:30"))!) }) { store.demoProposal = false; dismiss() } } }
+        Screen {
+            if let proposal {
+                StatusBanner(title: "Proposal from \(proposal.proposedByName) · \(proposal.status)", message: proposal.status == "pending" ? (proposal.isCurrent ? "The current meetup stays in place until everyone accepts." : "The meetup or membership changed. Create a new proposal from the meetup page.") : proposal.status == "rejected" ? "The proposed change was rejected. The original meetup was kept." : proposal.status == "accepted" ? "Everyone accepted. The shared meetup has been updated." : "This proposal is no longer current.", symbol: "envelope")
+                Card { Eyebrow("Original meetup"); Text(proposal.originalLocation).font(.headline); Text(FestivalClock.day(proposal.originalMeetupTime) + " · " + FestivalClock.time(proposal.originalMeetupTime)) }
+                Card { Eyebrow("Proposed change"); Text(proposal.proposedLocation).font(.headline); Text(FestivalClock.day(proposal.proposedMeetupTime) + " · " + FestivalClock.time(proposal.proposedMeetupTime)) }
+                Card {
+                    Eyebrow("Group replies")
+                    ForEach(proposal.votes, id: \.userId) { vote in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack { Text(vote.userName); Spacer(); Label(vote.response.capitalized, systemImage: vote.response == "accepted" ? "checkmark.circle" : vote.response == "rejected" ? "xmark.circle" : "clock").font(.caption) }
+                            if let note = vote.note, !note.isEmpty { Text(note).font(.caption).foregroundStyle(.secondary) }
+                        }
                     }
                 }
-            }.confirmationDialog("Reject Sam’s demo proposal?", isPresented: $rejecting, titleVisibility: .visible) {
-                Button("Reject proposal", role: .destructive) { store.demoProposalRejected = true; store.demoProposal = false; store.notice = "Demo proposal rejected. Original meetup kept."; dismiss() }
-            } message: { Text("The meetup stays at the Fountain at 8:00 pm.") }
-        }
+                if proposal.status == "pending", proposal.isCurrent, proposal.votes.contains(where: { $0.userId == store.user?.id && $0.response == "pending" }) {
+                    TextField("Optional note", text: $note, axis: .vertical).textFieldStyle(.roundedBorder)
+                    HStack {
+                        Button("Reject", role: .destructive) { rejecting = true }.buttonStyle(.bordered)
+                        PrimaryButton(title: "Accept change", enabled: store.writable) { Task { await store.perform { try await store.respondToProposal(proposal, accept: true, note: note) } } }
+                    }.disabled(!store.writable)
+                }
+                if store.offline { Text("Saved replies may be out of date. Reconnect to vote.").font(.caption).foregroundStyle(.secondary) }
+            } else { Text("Proposal unavailable. Refresh the group.") }
+        }.navigationTitle("Meetup proposal").navigationBarTitleDisplayMode(.inline)
+            .refreshable { if !store.offline { await store.perform { try await store.refreshMeetupState() } } }
+            .confirmationDialog("Reject this proposed change?", isPresented: $rejecting, titleVisibility: .visible) {
+                Button("Reject proposal", role: .destructive) { if let proposal { Task { await store.perform { try await store.respondToProposal(proposal, accept: false, note: note) } } } }
+            } message: { Text("The original meetup time and place will stay unchanged. The group will see your reply.") }
     }
 }
 
