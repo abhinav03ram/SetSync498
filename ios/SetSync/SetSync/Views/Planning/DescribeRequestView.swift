@@ -4,6 +4,8 @@ struct DescribeRequestView: View {
     @State private var text = ""
     @State private var groupScope = false
     @State private var parsed: ParsedConstraintResponse?
+    @State private var reviewing = false
+    @Environment(\.dismiss) private var dismiss
     @AppStorage("requestDraft") private var draft = ""
     var body: some View {
         SheetShell(title: "Describe a request") {
@@ -16,11 +18,11 @@ struct DescribeRequestView: View {
                     Text("SetSync turns this into planning inputs you can check and correct. Your schedule stays unchanged until you apply a plan.").font(.footnote).foregroundStyle(.secondary)
                 }
                 PrimaryButton(title: "Interpret request", symbol: "sparkles", enabled: store.writable && text.nonempty != nil) {
-                    Task { await store.perform { parsed = try await store.parse(text) } }
+                    Task { if await store.perform({ parsed = try await store.parse(text) }) { reviewing = true } }
                 }
                 Text("Closing keeps a draft on this phone.").font(.caption).foregroundStyle(.secondary)
-                if let parsed { NavigationLink { ConstraintReviewView(parsed: parsed, appliesToGroup: groupScope, original: text) } label: { Label("Review interpretation", systemImage: "checklist").fontWeight(.semibold).frame(maxWidth: .infinity).padding(14).background(.quaternary, in: RoundedRectangle(cornerRadius: 12)) } }
-            }.onAppear { text = draft }.onChange(of: text) { _, value in draft = value; parsed = nil }
+            }.navigationDestination(isPresented: $reviewing) { if let parsed { ConstraintReviewView(parsed: parsed, appliesToGroup: groupScope, original: text, onApplied: { dismiss() }) } }
+                .onAppear { text = draft }.onChange(of: text) { _, value in draft = value; parsed = nil }
         }
     }
 }
@@ -31,35 +33,35 @@ struct ConstraintReviewView: View {
     let appliesToGroup: Bool
     let original: String
     @State private var edits: [ConstraintDraft] = []
-    @State private var applied = false
+    var onApplied: () -> Void = {}
+    @State private var workflow = ReviewedRequestWorkflow()
+    @State private var showOptions = false
     struct ConstraintDraft: Identifiable {
         var id = UUID(); var type: String; var parameters: String
     }
     private var valid: Bool { !edits.isEmpty && edits.allSatisfy { $0.type.nonempty != nil && (try? JSONSerialization.jsonObject(with: Data($0.parameters.utf8))) is [String: Any] } }
     var body: some View {
         Screen {
-            StatusBanner(title: applied ? "Inputs saved" : "Not applied · \(appliesToGroup ? "whole group" : "only you")", message: applied ? "Generate options to find a time for these inputs." : original, symbol: "text.bubble")
+            StatusBanner(title: "Request · \(appliesToGroup ? "whole group" : "only you")", message: original, symbol: "text.bubble")
             Card { Eyebrow("SetSync understood"); Text(parsed.explanation) }
             ForEach($edits) { $edit in
                 Card {
                     Text(edit.type.replacingOccurrences(of: "_", with: " ").capitalized).font(.headline)
                     ConstraintParameterEditor(parameters: $edit.parameters)
-                }.disabled(applied)
+                }.disabled(workflow.started)
             }
-            if !valid && !applied { Text("Each input needs a type and a valid JSON object.").font(.caption).foregroundStyle(.secondary) }
-            if applied {
-                NavigationLink { PlanningInputsView() } label: { Label("View planning inputs", systemImage: "slider.horizontal.3") }
-            } else {
-                PrimaryButton(title: "Apply inputs", enabled: store.writable && valid) {
-                    Task {
-                        let inputs = edits.map { ConstraintCreateRequest(userId: appliesToGroup ? nil : store.user?.id, type: $0.type, parametersJson: $0.parameters) }
-                        if await store.perform({ try await store.saveConstraints(inputs) }) { applied = true }
-                    }
+            if !valid && !workflow.started { Text("Review the fields before generating options.").font(.caption).foregroundStyle(.secondary) }
+            PrimaryButton(title: workflow.started && !workflow.generated ? "Retry generating options" : "Generate options", symbol: "sparkles", enabled: store.writable && (workflow.started || valid)) {
+                Task {
+                    let inputs = edits.map { ConstraintCreateRequest(userId: appliesToGroup ? nil : store.user?.id, type: $0.type, parametersJson: $0.parameters) }
+                    if await store.perform({ try await workflow.generate(store: store, inputs: inputs) }) { showOptions = true }
                 }
-                Text("Saves planning inputs only. Doesn’t change your plan.").font(.caption).foregroundStyle(.secondary)
             }
+            if workflow.started { Button("Edit reviewed inputs") { Task { await store.perform { try await workflow.editInputs(store: store) } } }.disabled(!store.writable) }
+            Text(workflow.started ? "Inputs saved. Your plan stays unchanged until you apply an option." : "Uses these reviewed inputs to create schedule options. Your plan changes only when you apply an option.").font(.caption).foregroundStyle(.secondary)
         }.navigationTitle("Review interpretation").navigationBarTitleDisplayMode(.inline)
             .onAppear { if edits.isEmpty { edits = parsed.constraints.map { ConstraintDraft(type: $0.type, parameters: $0.parametersJson) } } }
+            .navigationDestination(isPresented: $showOptions) { ScheduleOptionsContent(onApplied: onApplied) }
     }
 }
 struct PlanningInputsView: View {

@@ -22,7 +22,9 @@ struct ContentView: View {
         .tint(SetSyncStyle.accent)
         .overlay(alignment: .top) { if store.busy { ProgressView().padding(12).background(.regularMaterial, in: Capsule()).padding(.top, 8).accessibilityLabel("Loading") } }
         .safeAreaInset(edge: .bottom) {
-            if let notice = store.notice {
+            if let confirmation = store.preferenceConfirmation {
+                PreferenceAppliedPopup(confirmation: confirmation).padding(.horizontal, 16).padding(.bottom, 8)
+            } else if let notice = store.notice {
                 HStack { Image(systemName: "checkmark.circle.fill"); Text(notice).font(.subheadline); Spacer(); Button { store.notice = nil } label: { Image(systemName: "xmark") }.accessibilityLabel("Dismiss notification") }
                     .padding(14).background(.regularMaterial).onTapGesture { store.notice = nil }
             }

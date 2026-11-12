@@ -4,7 +4,7 @@
 
 - Built the native SwiftUI app with Xcode 27.2, Swift 6 and the iOS Simulator SDK, arm64, deployment target iOS 18. `BUILD SUCCEEDED`.
 - Compiled the application and iOS XCTest bundle together with `build-for-testing`. `TEST BUILD SUCCEEDED`.
-- Executed the same core XCTest suite on macOS through the Xcode Swift toolchain: 18 tests, zero failures. Covers stateful demo actions, full API error propagation, authorization, escaped queries, snake_case, empty deletes, ID-less generated preview rows, review-before-apply, user-owned personal rows, group isolation, offline persistence and mutation guard, timezones, nested overlaps, walking gaps and prototype scenarios.
+- Executed the same core XCTest suite on macOS through the Xcode Swift toolchain: 28 tests, zero failures. Covers stateful demo actions, full API error propagation, authorization, escaped queries, snake_case, empty deletes, ID-less generated preview rows, review-before-apply, user-owned personal rows, group isolation, offline persistence and mutation guard, timezones, nested overlaps, walking gaps and prototype scenarios.
 - `plutil -lint` passed for project.pbxproj and Info.plist.
 - `git diff --check` passed.
 - Backend files and shared Python contracts were not changed.
@@ -33,11 +33,11 @@ Real provider credentials and a fully integrated backend were not available. API
 ## Manual walkthrough
 
 1. Run **SetSync Demo**. Confirm the Demo label and fictional festival location. Open Lineup → Nova, set Must See, undo and clear; search Echo and inspect both sets. Change day/stage/Must See filters.
-2. Group → account → Demo starting point → No plan yet. Plan → Describe → type dinner request → interpret → review/edit duration and window → apply inputs → generate → explain → review → apply as organizer.
-3. Edit mine: remove Nova, add Echo at 7 pm, review and save. Switch to Group and confirm it still includes Nova. Use Group plans to rename/activate another saved plan.
+2. Group → account → Demo starting point → No plan yet. Plan → Describe → type dinner request → interpret → review/edit duration and window → Generate options → browse with arrows → explain → review → apply as organizer.
+3. Mine → Nova event chevron → red Remove → review/save, then use the bottom + to add Echo at 7 pm and review/save. Switch to Group and confirm it still includes Nova. Use Group plans to rename/activate another saved plan.
 4. New meetup: select Fountain east, 8 pm → review → share. Open all group meetups and reply Going/Maybe/Can’t go. On the baseline scenario, review Sam’s clearly labeled demo proposal and reject it.
 5. Save offline → account → Open saved copy. Check read-only lineup, next set, meetup details and saved timestamp. Reconnect; on a cold launch, sign in to sync. API mode also switches to read-only on detected connection loss.
-6. Account → Demo starting point → No groups yet. Create Forest Crew, choose the festival, remove Daniel, invite Daniel again. In live mode use registered friend UUIDs.
+6. Account → Demo starting point → No groups yet. Create Forest Crew, choose the festival, Edit members, stage removing Daniel and inviting friends, then Confirm changes. In live mode use registered friend UUIDs.
 7. Festival data → Add performance, choose Nova and a stage, select Friday, set start/end, save; edit and delete with confirmation.
 8. Spotify demo → review top five → apply only unrated artists. Live mode uses the system secure authorization browser and server callback.
 9. Choose Walking problem and Overlapping sets demo starting points. Review fixes, inspect the consequences, and save only to your plan. Confirm no overlaps remain and group attendance is preserved.

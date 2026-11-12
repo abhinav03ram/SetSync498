@@ -1,39 +1,72 @@
 import SwiftUI
 struct PersonalPlanEditor: View {
     @Environment(AppStore.self) private var store
+    var selectedItem: ScheduleItem? = nil
+    var adding = false
+    @State private var original: [ScheduleItem] = []
     @State private var draft: [ScheduleItem] = []
     @State private var loaded = false
     @State private var search = ""
     @State private var review = false
+    @State private var replacing = false
     @AppStorage("walkingMinutes") private var walkingMinutes = 15
-    private var available: [Performance] { store.performances.filter { p in !draft.contains { $0.performanceId == p.id } && (search.isEmpty || store.artist(p.artistId).localizedCaseInsensitiveContains(search)) }.sorted { FestivalClock.before($0.startTime, $1.startTime) } }
+    private var changed: Bool { Set(draft.map(\.id)) != Set(original.map(\.id)) }
+    private var selectedRemoved: Bool { selectedItem.map { selected in !draft.contains { $0.id == selected.id } } ?? false }
+    private var additions: [ScheduleItem] { draft.filter { item in !original.contains { $0.id == item.id } } }
+    private var available: [Performance] {
+        store.performances.filter { p in
+            !draft.contains { $0.performanceId == p.id } &&
+            (search.isEmpty || store.artist(p.artistId).localizedCaseInsensitiveContains(search)) &&
+            (!replacing || selectedItem.map { selected in
+                guard let start = FestivalClock.date(p.startTime), let end = FestivalClock.date(p.endTime), let oldStart = FestivalClock.date(selected.startTime), let oldEnd = FestivalClock.date(selected.endTime) else { return false }
+                return start < oldEnd && end > oldStart
+            } == true)
+        }.sorted { FestivalClock.before($0.startTime, $1.startTime) }
+    }
     var body: some View {
-        SheetShell(title: "Edit my plan") {
+        SheetShell(title: adding ? "Add to my plan" : "Edit my plan") {
             Screen {
-                StatusBanner(title: "Only your plan", message: "Friends’ plans and the group’s published schedule stay unchanged.", symbol: "person.crop.circle")
-                Eyebrow("My attendance")
-                if draft.isEmpty { Card { Text("No sets selected. Add a performance below.").foregroundStyle(.secondary) } }
-                ForEach(draft.sorted { FestivalClock.before($0.startTime, $1.startTime) }) { item in
-                    Card {
-                        AgendaRow(item: item)
-                        Button(item.itemType == "performance" ? "Remove me from this set" : "Remove this break", role: .destructive) { draft.removeAll { $0.id == item.id } }.font(.caption)
+                Label("Only my plan", systemImage: "person.crop.circle").font(.subheadline.weight(.semibold))
+                if let selectedItem {
+                    Eyebrow("Selected event")
+                    Card { Text(store.title(selectedItem)).font(.headline); Text("\(store.subtitle(selectedItem)) · \(FestivalClock.range(selectedItem.startTime, selectedItem.endTime))").font(.caption).foregroundStyle(.secondary) }
+                    if !selectedRemoved {
+                        Eyebrow("Change")
+                        if selectedItem.itemType == "performance" {
+                            AttendanceAction(title: "Replace with a set at the same time", symbol: "arrow.left.arrow.right.circle.fill", tint: .yellow) { replacing = true }
+                        }
+                        AttendanceAction(title: selectedItem.itemType == "performance" ? "Remove me from this set" : "Remove from my plan", symbol: "minus.circle.fill", tint: .red) { draft.removeAll { $0.id == selectedItem.id }; replacing = false }
+                    } else {
+                        Card {
+                            Label("Not attending \(store.title(selectedItem))", systemImage: "minus.circle.fill").foregroundStyle(.red)
+                            Button("Undo") { draft = original; replacing = false }
+                        }
                     }
                 }
-                Eyebrow("Add a performance")
-                TextField("Search available sets", text: $search).textFieldStyle(.roundedBorder)
-                ForEach(available) { p in
-                    let newItem = store.item(for: p)
-                    let causesIssue = !AppStore.issues(items: draft + [newItem], performances: store.performances, walkMinutes: walkingMinutes).isEmpty
-                    Card {
-                        Text(store.artist(p.artistId)).font(.headline)
-                        Text("\(FestivalClock.day(p.startTime)) · \(FestivalClock.range(p.startTime, p.endTime))\n\(store.stage(p.stageId))").font(.caption).foregroundStyle(.secondary)
-                        if causesIssue { Label("Review timing before adding", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
-                        Button { draft.append(newItem) } label: { Label("Add to my plan", systemImage: "plus.circle") }.disabled(!store.writable)
+                if !additions.isEmpty {
+                    Card { ForEach(additions) { item in HStack { Label("Add \(store.title(item))", systemImage: "plus.circle.fill"); Spacer(); Button("Undo") { draft.removeAll { $0.id == item.id }; if let selectedItem, !draft.contains(where: { $0.id == selectedItem.id }) { draft.append(selectedItem) } } } } }
+                }
+                if adding || replacing {
+                    Eyebrow(replacing ? "Choose a replacement" : "Add a performance")
+                    TextField("Search available sets", text: $search).textFieldStyle(.roundedBorder)
+                    if available.isEmpty { Text(replacing ? "No other sets at this time. You can remove this set, then use + to add one later." : "No matching performances.").font(.subheadline).foregroundStyle(.secondary) }
+                    ForEach(available) { p in
+                        Button {
+                            if replacing, let selectedItem { draft.removeAll { $0.id == selectedItem.id } }
+                            draft.append(store.item(for: p)); replacing = false
+                        } label: {
+                            Card { ActionRow(title: store.artist(p.artistId), subtitle: "\(FestivalClock.day(p.startTime)) · \(FestivalClock.range(p.startTime, p.endTime))\n\(store.stage(p.stageId))", symbol: replacing ? "arrow.left.arrow.right" : "plus.circle") }
+                        }.buttonStyle(.plain).disabled(!store.writable)
                     }
                 }
-                PrimaryButton(title: "Review change", enabled: store.writable && loaded) { review = true }
-            }.onAppear { if !loaded { draft = store.personalItems; loaded = true } }
-                .navigationDestination(isPresented: $review) { PersonalPlanReviewView(original: store.personalItems, proposed: draft, walkingMinutes: walkingMinutes) }
+            }.safeAreaInset(edge: .bottom) {
+                VStack(spacing: 6) {
+                    PrimaryButton(title: "Review change", enabled: store.writable && loaded && changed) { review = true }
+                    Text("Your friends’ plans stay unchanged.").font(.caption).foregroundStyle(.secondary)
+                }.padding(16).background(.regularMaterial)
+            }
+            .onAppear { if !loaded { original = store.personalItems; draft = original; loaded = true } }
+            .navigationDestination(isPresented: $review) { PersonalPlanReviewView(original: original, proposed: draft, walkingMinutes: walkingMinutes) }
         }
     }
 }

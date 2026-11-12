@@ -140,3 +140,41 @@ struct AgendaRow: View {
         }.fixedSize(horizontal: false, vertical: true).padding(.vertical, 5)
     }
 }
+
+struct PreferenceAppliedPopup: View {
+    @Environment(AppStore.self) private var store
+    let confirmation: PreferenceConfirmation
+    private var message: String { "\(store.artist(confirmation.artistID)) is now \(confirmation.current?.title ?? "Unrated")" }
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(.green)
+            VStack(alignment: .leading, spacing: 3) { Text("Change applied").font(.subheadline.bold()); Text(message).font(.caption).foregroundStyle(.secondary) }
+            Spacer(minLength: 4)
+            Button("Undo") { Task { await store.perform { try await store.undoPreference(confirmation) } } }.font(.subheadline.weight(.semibold)).underline().disabled(!store.writable)
+            Button { store.preferenceConfirmation = nil } label: { Image(systemName: "xmark").font(.caption) }.accessibilityLabel("Dismiss preference confirmation")
+        }
+        .padding(14).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.green, lineWidth: 1))
+        .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("preference.changeApplied")
+        .onAppear { UIAccessibility.post(notification: .announcement, argument: "Change applied. " + message) }
+    }
+}
+
+struct AttendanceAction: View {
+    let title: String
+    let symbol: String
+    let tint: Color
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol).font(.title3).foregroundStyle(tint)
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                Spacer(); Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+            }.padding(14).frame(minHeight: 48)
+                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(tint.opacity(0.7)))
+        }.buttonStyle(.plain).accessibilityIdentifier(title)
+    }
+}

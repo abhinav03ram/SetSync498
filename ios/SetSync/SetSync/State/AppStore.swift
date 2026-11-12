@@ -24,7 +24,8 @@ final class AppStore {
     var stageNames: [String: String] = [:]
     var userNames: [String: String] = [:]
     var errorMessage: String?
-    var notice: String?
+    var preferenceConfirmation: PreferenceConfirmation?
+    var notice: String? { didSet { if notice != nil { preferenceConfirmation = nil } } }
     var busy = false
     var offline = false
     var savedAt: Date?
@@ -90,7 +91,7 @@ final class AppStore {
     }
     func signOut() async {
         await repository.setToken(nil); authenticated = false
-        user = nil; groups = []; festivals = []; members = []; performances = []; preferences = []; schedules = []; personalItems = []; meetups = []; invitations = []; sentInvitations = []; constraints = []; options = []; selectedGroupID = nil; browsingFestivalID = nil; errorMessage = nil; notice = nil; offline = false; savedAt = nil; meetupReplies = [:]
+        preferenceConfirmation = nil; user = nil; groups = []; festivals = []; members = []; performances = []; preferences = []; schedules = []; personalItems = []; meetups = []; invitations = []; sentInvitations = []; constraints = []; options = []; selectedGroupID = nil; browsingFestivalID = nil; errorMessage = nil; notice = nil; offline = false; savedAt = nil; meetupReplies = [:]
         if !isDemo { artistNames = [:]; stageNames = [:]; userNames = [:] }
         try? FileManager.default.removeItem(at: cacheURL)
     }
@@ -111,7 +112,7 @@ final class AppStore {
         // Never show a previous group's private plan under the new group title.
         clearSelection(); try await loadSelection()
     }
-    private func clearSelection() { performances = []; members = []; preferences = []; schedules = []; personalItems = []; meetups = []; constraints = []; options = []; sentInvitations = []; meetupReplies = [:] }
+    private func clearSelection() { preferenceConfirmation = nil; performances = []; members = []; preferences = []; schedules = []; personalItems = []; meetups = []; constraints = []; options = []; sentInvitations = []; meetupReplies = [:] }
     func loadSelection() async throws {
         if let festivalID = festival?.id { performances = try await repository.performances(festivalID: festivalID) }
         guard selectedGroupID != nil else { return }
@@ -170,6 +171,22 @@ final class AppStore {
         }
         notice = "Preference saved for \(artist(artistID))"
     }
+    func changePreference(_ artistID: String, to priority: Priority?) async throws {
+        guard let groupID = selectedGroupID, let userID = user?.id else { return }
+        let previous = self.priority(artistID)
+        try await setPriority(artistID, priority)
+        notice = nil
+        preferenceConfirmation = PreferenceConfirmation(groupID: groupID, userID: userID, artistID: artistID, previous: previous, current: priority)
+    }
+    func undoPreference(_ confirmation: PreferenceConfirmation) async throws {
+        guard selectedGroupID == confirmation.groupID, user?.id == confirmation.userID, priority(confirmation.artistID) == confirmation.current else {
+            throw APIError(code: "preference", message: "This preference has changed. Review the current choice before editing it.")
+        }
+        try await setPriority(confirmation.artistID, confirmation.previous)
+        notice = nil
+        preferenceConfirmation = nil
+        notice = "Preference change undone"
+    }
     func savePerformance(existing: Performance?, artistID: String, stageID: String, start: Date, end: Date) async throws {
         try requireOnline()
         guard end > start else { throw APIError(code: "validation", message: "End time must be after start time.") }
@@ -201,7 +218,7 @@ final class AppStore {
         try requireOnline()
         let created: Schedule = try await repository.execute(try .write(groupPath + "/schedules", ScheduleCreateRequest(name: name)))
         let _: Schedule = try await repository.execute(try .write(groupPath + "/schedules/" + created.id, method: "PATCH", ScheduleUpdateRequest(name: nil, isActive: true)))
-        try await loadSelection(); notice = "Empty plan created. Add performances to your personal plan."
+        try await loadSelection(); scope = .mine; notice = "Empty plan created. Add performances to your personal plan."
     }
     func savePersonal(_ items: [ScheduleItem]) async throws {
         try requireOnline()
