@@ -7,6 +7,7 @@ derived from SETSYNC_TOKEN_SECRET; keep that secret stable to retain connections
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import time
@@ -25,7 +26,7 @@ from .dependencies import current_user, get_db, require_member
 from .schemas import (
     Artist, ArtistPreference, ArtistPreferenceRequest, ExplanationResponse,
     Festival, FestivalCreateRequest, Performance, PerformanceCreateRequest,
-    PerformanceUpdateRequest, SpotifyConnectResponse, SpotifyImportRequest,
+    PerformanceUpdateRequest, SpotifyConnectResponse, SpotifyImportRequest, SpotifyConnectionStatus,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["festivals"])
@@ -35,6 +36,7 @@ SPOTIFY_REDIRECT_URI = os.getenv("SETSYNC_SPOTIFY_REDIRECT_URI", "http://127.0.0
 SPOTIFY_AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
 SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token"
 SPOTIFY_API_URL = "https://api.spotify.com/v1"
+_logger = logging.getLogger("uvicorn.error")
 _pending_oauth = {}
 _pending_ttl_seconds = 600
 
@@ -55,6 +57,7 @@ def _spotify_token_request(payload):
 
 def _spotify_api_get(path, access_token, params=None):
     response = httpx.get(f"{SPOTIFY_API_URL}{path}", headers={"Authorization": f"Bearer {access_token}"}, params=params, timeout=15)
+    _logger.info("Spotify Web API GET %s -> %s", path, response.status_code)
     response.raise_for_status()
     return response.json()
 
@@ -326,15 +329,34 @@ def spotify_import(body: SpotifyImportRequest, user=Depends(current_user), db=De
 
 
 @router.get("/spotify/recommendations", response_model=list[Artist])
-def spotify_recommendations(user=Depends(current_user), db=Depends(get_db)):
-    # Match the current user's Spotify top artists to persisted festival artists by
-    # normalized name. Spotify's top-items endpoint requires only user-top-read.
+def spotify_recommendations(festival_id: UUID | None = None, user=Depends(current_user), db=Depends(get_db)):
+    # Match only this account's listening data, preserving the festival's internal
+    # artist ID so saved preferences target the correct lineup artist.
     data = _authorized_api_get(db, user["id"], "/me/top/artists", {"limit": 50, "time_range": "medium_term"})
     spotify_artists = data.get("items", [])
     _sync_artists(db, spotify_artists)
-    lineup_names = {row["name"].casefold() for row in db.execute("SELECT DISTINCT a.name FROM performances p JOIN artists a ON a.id=p.artist_id")}
-    return [
-        _row(Artist, row)
-        for row in db.execute("SELECT * FROM artists WHERE spotify_id IS NOT NULL ORDER BY name")
-        if row["name"].casefold() in lineup_names
-    ]
+    by_name = {a['name'].strip().casefold(): a for a in spotify_artists if a.get('name') and a.get('id')}
+    sql = "SELECT DISTINCT a.* FROM artists a JOIN performances p ON p.artist_id=a.id"
+    params = ()
+    if festival_id is not None:
+        _festival(db, festival_id)
+        sql += " WHERE p.festival_id=?"
+        params = (str(festival_id),)
+    result = []
+    for row in db.execute(sql + " ORDER BY a.name", params):
+        match = by_name.get(row['name'].strip().casefold())
+        if match:
+            artist = dict(row); artist['spotify_id'] = match['id']
+            result.append(Artist.model_validate(artist))
+    return result
+
+
+@router.get('/spotify/status', response_model=SpotifyConnectionStatus)
+def spotify_status(user=Depends(current_user), db=Depends(get_db)):
+    # Reports reusable stored authorization, not a fabricated provider login.
+    if not db.execute('SELECT 1 FROM spotify_connections WHERE user_id=?', (user['id'],)).fetchone():
+        return SpotifyConnectionStatus(connected=False)
+    tokens = _read_tokens(db, user['id'])
+    usable = bool(tokens.get('access_token') and
+                  (tokens.get('expires_at', 0) > time.time() + 60 or tokens.get('refresh_token')))
+    return SpotifyConnectionStatus(connected=usable)

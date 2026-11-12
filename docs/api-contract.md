@@ -310,3 +310,10 @@ Three authenticated group-member endpoints extend the original contract:
 - `POST /api/v1/groups/{group_id}/meetup-proposals/{proposal_id}/respond`, body `MeetupProposalResponseRequest` (`response: accepted|rejected`, `note?`) → `MeetupChangeProposal`.
 
 See [meetup-proposals.md](meetup-proposals.md) for exact response fields, unanimous acceptance, rejection preserving the original, concurrency, stale proposals, and attendance separation. This supersedes the original omission of proposal operations; the existing direct PATCH and attendance response endpoints remain distinct.
+
+## Reusable Spotify authorization
+
+- `GET /api/v1/spotify/status` → `SpotifyConnectionStatus { connected: bool }`, bearer-authenticated and scoped to the current user. No credentials are returned. Reports whether stored authorization can be reused; real provider validity is checked by subsequent artist requests.
+- `GET /api/v1/spotify/recommendations` accepts optional `festival_id` and returns matching festival artist IDs with provider IDs. Artist collection/import remains separate; unmatched listening artists can still be imported as artist data.
+
+See [spotify-preauthorization.md](spotify-preauthorization.md) for one-time Mac consent and reuse during the phone video demo.

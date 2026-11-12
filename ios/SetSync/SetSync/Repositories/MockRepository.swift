@@ -85,6 +85,7 @@ actor MockRepository: SetSyncRepository {
             return row
         }
         if parts.first == "spotify" {
+            if parts.last == "status" { return ["connected": true] }
             if parts.last == "connect" { return ["authorization_url": "https://accounts.spotify.com/authorize"] }
             if parts.last == "callback" { return ["explanation": "Demo Spotify connection ready"] }
             return DemoFixture.artists.sorted { $0.key < $1.key }.prefix(5).map { ["id": $0.key, "name": $0.value, "spotify_id": "demo-" + $0.key.shortID] }
