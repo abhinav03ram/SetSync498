@@ -66,3 +66,10 @@ CREATE TABLE IF NOT EXISTS meetup_proposal_votes (
  PRIMARY KEY(proposal_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_meetup_proposal_votes_user ON meetup_proposal_votes(user_id);
+
+-- Explicit imports are user-owned; merely previewing top artists does not import them.
+CREATE TABLE IF NOT EXISTS spotify_imported_artists (
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ artist_id TEXT NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+ PRIMARY KEY(user_id, artist_id)
+);

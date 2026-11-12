@@ -29,12 +29,24 @@ struct SpotifyView: View {
     @State private var choices: [String: Priority] = [:]
     @State private var applied = false
     @State private var connected = false
+    @State private var imported: [Artist] = []
+    @State private var replaceExisting = false
+    @State private var importSummary: String?
+    @State private var importing = false
     private func festivalArtistID(_ artist: Artist) -> String? { SpotifyMatching.festivalArtistID(for: artist, recommendations: recommendations, lineupIDs: Set(store.performances.map(\.artistId))) }
-    private var applicable: [Artist] { artists.filter { artist in festivalArtistID(artist).map { store.priority($0) == nil } == true && choices[artist.id] != nil } }
+    private var applicable: [Artist] { artists.filter { artist in festivalArtistID(artist).map { (replaceExisting || store.priority($0) == nil) } == true && choices[artist.id] != nil } }
     var body: some View {
         SheetShell(title: !hasLoaded ? "Spotify" : "From Spotify") {
             Screen {
                 Image(systemName: "music.note").font(.system(size: 45, weight: .light)).padding(24).background(SetSyncStyle.accent.opacity(0.1), in: Circle()).frame(maxWidth: .infinity)
+                if !imported.isEmpty {
+                    Card {
+                        Text("Imported Spotify artists · \(imported.count)").font(.headline)
+                        ForEach(imported) { artist in Text(artist.name) }
+                        Text("Saved to your account. Only artists with festival performances appear in the lineup.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if let importSummary { Text(importSummary).font(.subheadline) }
                 if !hasLoaded {
                     Text("Bring your favorites along").font(.title.bold())
                     Text("Connect Spotify to find artists you listen to who are playing your festival. Review every suggestion before saving it.").foregroundStyle(.secondary)
@@ -46,22 +58,35 @@ struct SpotifyView: View {
                     Label(store.isDemo ? "Demo suggestions" : "Spotify connected", systemImage: "checkmark.circle").foregroundStyle(SetSyncStyle.accent)
                     Text("Your top artists from Spotify").font(.title2.bold())
                     Text("Import artist information from your listening history. Festival matches can also receive preferences; your manual choices are preserved.").font(.subheadline).foregroundStyle(.secondary)
+                    let matches = artists.filter { festivalArtistID($0) != nil }.count
+                    Text("\(matches) festival matches out of \(artists.count) Spotify artists").font(.headline)
+                    if matches == 0 { Text("None of these artists have performances at this festival. Import saves your artist collection; it does not add performances or change your plan.").foregroundStyle(.secondary) }
+                    Toggle("Replace my existing priorities for matched artists", isOn: $replaceExisting).disabled(applied || importing)
                     ForEach(Array(artists.enumerated()), id: \.element.id) { index, artist in
                         Card {
                             HStack { Text("\(index + 1).").foregroundStyle(.secondary); Text(artist.name).font(.headline); Spacer() }
-                            if let localID = festivalArtistID(artist), let existing = store.priority(localID) { Label("Your choice: \(existing.title)", systemImage: "lock").font(.caption).foregroundStyle(.secondary) }
+                            if let localID = festivalArtistID(artist), let existing = store.priority(localID), !replaceExisting { Label("Your choice: \(existing.title)", systemImage: "lock").font(.caption).foregroundStyle(.secondary) }
                             else if festivalArtistID(artist) != nil { PriorityPicker(selected: choices[artist.id]) { choices[artist.id] = $0 }.disabled(applied) }
                             else { Text("Not in this festival’s lineup · artist data can still be imported").font(.caption).foregroundStyle(.secondary) }
                         }
                     }
                     if artists.isEmpty { Text("Spotify returned no top artists for this account.").foregroundStyle(.secondary) }
-                    PrimaryButton(title: applied ? "Artists imported" : "Import \(artists.count) artists", enabled: store.writable && !applied && !artists.isEmpty) {
+                    PrimaryButton(title: applied ? "Artists imported" : "Import \(artists.count) artists", enabled: store.writable && !applied && !importing && !artists.isEmpty) {
+                        importing = true
                         let selected = applicable
                         Task {
+                            defer { importing = false }
                             if await store.perform({
-                                let _: [Artist] = try await store.repository.execute(try .write("spotify/import", SpotifyImportRequest(artistIds: artists.map { $0.spotifyId ?? $0.id })))
+                                let saved: [Artist] = try await store.repository.execute(try .write("spotify/import", SpotifyImportRequest(artistIds: artists.map { $0.spotifyId ?? $0.id })))
+                                var collection = Dictionary(imported.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+                                for artist in saved { collection[artist.id] = artist }
+                                imported = collection.values.sorted { $0.name < $1.name }
                                 for artist in selected { if let localID = festivalArtistID(artist) { try await store.setPriority(localID, choices[artist.id]) } }
-                            }) { applied = true; store.notice = "Artist data imported; \(selected.count) festival preferences saved" }
+                            }) {
+                                applied = true
+                                importSummary = "\(artists.count) artists imported; \(selected.count) festival preferences saved. Existing priorities are preserved unless you choose to replace them."
+                                store.notice = importSummary
+                            }
                         }
                     }
                 }
@@ -71,6 +96,7 @@ struct SpotifyView: View {
             await store.perform {
                 let status: SpotifyConnectionStatus = try await store.repository.execute(APIRequest("spotify/status"))
                 connected = status.connected
+                imported = try await store.repository.execute(APIRequest("spotify/imported"))
             }
         }
     }
@@ -93,7 +119,7 @@ struct SpotifyView: View {
                 if let festival = store.festival { query["festival_id"] = festival.id }
                 recommendations = try await store.repository.execute(APIRequest("spotify/recommendations", query: query))
                 var seen = Set<String>()
-                artists = Array(listening.filter { seen.insert($0.spotifyId ?? $0.id).inserted }.prefix(5))
+                artists = Array(listening.filter { seen.insert($0.spotifyId ?? $0.id).inserted }.prefix(50))
                 for (index, artist) in artists.enumerated() {
                     if let localID = festivalArtistID(artist) { choices[artist.id] = index < 2 ? .mustSee : .interested; store.artistNames[localID] = artist.name }
                 }

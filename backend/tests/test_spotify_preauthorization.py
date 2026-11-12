@@ -94,3 +94,31 @@ def test_mac_helper_reuses_or_authorizes_then_verifies_api(already_linked, capsy
 def test_mac_helper_rejects_nonlocal_credentials_target():
     with pytest.raises(ValueError,match='loopback'):
         prepare('https://remote.example/api/v1/','alex@example.com','password')
+
+
+def test_import_collection_is_explicit_persistent_idempotent_and_user_scoped(signed, db_path, monkeypatch):
+    save(db_path)
+    item = {'id': '3'*22, 'name': 'Real favorite'}
+    monkeypatch.setattr(festivals, '_spotify_api_get', lambda path, *a, **kw: {'items': [item]} if path == '/me/top/artists' else item)
+    assert signed.get('/api/v1/spotify/artists').status_code == 200
+    assert signed.get('/api/v1/spotify/imported').json() == []
+    response = signed.post('/api/v1/spotify/import', json={'artist_ids': [item['id']]})
+    assert response.status_code == 200, response.text
+    assert signed.get('/api/v1/spotify/imported').json() == response.json()
+    assert signed.post('/api/v1/spotify/import', json={'artist_ids': [item['id']]}).status_code == 200
+    assert len(signed.get('/api/v1/spotify/imported').json()) == 1
+    with transaction(db_path) as db:
+        assert db.execute('SELECT count(*) FROM performances').fetchone()[0] == 7
+        assert db.execute('SELECT count(*) FROM artist_preferences').fetchone()[0] == 28
+    signed.app.dependency_overrides[current_user] = lambda: {'id': uid(2)}
+    assert signed.get('/api/v1/spotify/imported').json() == []
+
+
+def test_recommendations_match_provider_id_when_artist_name_changes(signed, db_path, monkeypatch):
+    save(db_path)
+    with transaction(db_path) as db:
+        db.execute('UPDATE artists SET spotify_id=? WHERE id=?', ('4'*22, uid(30)))
+    monkeypatch.setattr(festivals, '_spotify_api_get', lambda *a, **kw: {'items': [{'id': '4'*22, 'name': 'New name'}]})
+    response = signed.get('/api/v1/spotify/recommendations', params={'festival_id': uid(10)})
+    assert response.status_code == 200
+    assert [a['id'] for a in response.json()] == [uid(30)]

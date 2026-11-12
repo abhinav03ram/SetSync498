@@ -1232,6 +1232,36 @@
         ]
       }
     },
+    "/api/v1/spotify/imported": {
+      "get": {
+        "tags": [
+          "festivals"
+        ],
+        "summary": "Spotify Imported",
+        "operationId": "spotify_imported_api_v1_spotify_imported_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Artist"
+                  },
+                  "type": "array",
+                  "title": "Response Spotify Imported Api V1 Spotify Imported Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/spotify/import": {
       "post": {
         "tags": [

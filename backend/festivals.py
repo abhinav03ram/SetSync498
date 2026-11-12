@@ -311,6 +311,13 @@ def spotify_artists(user=Depends(current_user), db=Depends(get_db)):
     return _sync_artists(db, data.get("items", []))
 
 
+@router.get("/spotify/imported", response_model=list[Artist])
+def spotify_imported(user=Depends(current_user), db=Depends(get_db)):
+    return [_row(Artist, row) for row in db.execute(
+        "SELECT a.* FROM artists a JOIN spotify_imported_artists i ON i.artist_id=a.id WHERE i.user_id=? ORDER BY a.name",
+        (user["id"],))]
+
+
 @router.post("/spotify/import", response_model=list[Artist])
 def spotify_import(body: SpotifyImportRequest, user=Depends(current_user), db=Depends(get_db)):
     if len(body.artist_ids) > 50:
@@ -325,6 +332,8 @@ def spotify_import(body: SpotifyImportRequest, user=Depends(current_user), db=De
         except (httpx.HTTPError, ValueError) as exc:
             _provider_error(exc)
         imported.extend(_sync_artists(db, [item]))
+    for artist in imported:
+        db.execute("INSERT OR IGNORE INTO spotify_imported_artists(user_id,artist_id) VALUES (?,?)", (user["id"], str(artist.id)))
     return imported
 
 
@@ -335,6 +344,7 @@ def spotify_recommendations(festival_id: UUID | None = None, user=Depends(curren
     data = _authorized_api_get(db, user["id"], "/me/top/artists", {"limit": 50, "time_range": "medium_term"})
     spotify_artists = data.get("items", [])
     _sync_artists(db, spotify_artists)
+    by_id = {a["id"]: a for a in spotify_artists if a.get("id")}
     by_name = {a['name'].strip().casefold(): a for a in spotify_artists if a.get('name') and a.get('id')}
     sql = "SELECT DISTINCT a.* FROM artists a JOIN performances p ON p.artist_id=a.id"
     params = ()
@@ -344,7 +354,7 @@ def spotify_recommendations(festival_id: UUID | None = None, user=Depends(curren
         params = (str(festival_id),)
     result = []
     for row in db.execute(sql + " ORDER BY a.name", params):
-        match = by_name.get(row['name'].strip().casefold())
+        match = by_id.get(row['spotify_id']) or by_name.get(row['name'].strip().casefold())
         if match:
             artist = dict(row); artist['spotify_id'] = match['id']
             result.append(Artist.model_validate(artist))
