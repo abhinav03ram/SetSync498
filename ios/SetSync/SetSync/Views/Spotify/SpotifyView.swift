@@ -93,10 +93,13 @@ struct SpotifyView: View {
             }
         }.task {
             guard !store.offline else { return }
+            // Saved app data must load independently of provider authorization status.
+            await store.perform {
+                imported = try await store.repository.execute(APIRequest("spotify/imported"))
+            }
             await store.perform {
                 let status: SpotifyConnectionStatus = try await store.repository.execute(APIRequest("spotify/status"))
                 connected = status.connected
-                imported = try await store.repository.execute(APIRequest("spotify/imported"))
             }
         }
     }

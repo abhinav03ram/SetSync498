@@ -4,6 +4,7 @@
 Uses the real local API and real Spotify consent. Never seeds invented tokens.
 The SetSync account used here must be the same account used on the phone.
 """
+# Optional demo/recording helper; app import persistence does not depend on this script.
 import argparse
 import getpass
 import sys

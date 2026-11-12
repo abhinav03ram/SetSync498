@@ -122,3 +122,24 @@ def test_recommendations_match_provider_id_when_artist_name_changes(signed, db_p
     response = signed.get('/api/v1/spotify/recommendations', params={'festival_id': uid(10)})
     assert response.status_code == 200
     assert [a['id'] for a in response.json()] == [uid(30)]
+
+
+def test_saved_imports_survive_restart_and_authorization_reset(signed, db_path, monkeypatch):
+    from backend.database import initialize
+    save(db_path)
+    items = {'5'*22: {'id': '5'*22, 'name': 'First artist'},
+             '6'*22: {'id': '6'*22, 'name': 'Second artist'}}
+    monkeypatch.setattr(festivals, '_spotify_api_get', lambda path, *a, **kw: items[path.rsplit('/', 1)[-1]])
+    for provider_id in items:
+        response = signed.post('/api/v1/spotify/import', json={'artist_ids': [provider_id]})
+        assert response.status_code == 200, response.text
+    saved = signed.get('/api/v1/spotify/imported').json()
+    assert len(saved) == 2
+    with transaction(db_path) as db:
+        db.execute('DELETE FROM spotify_connections WHERE user_id=?', (uid(1),))
+    initialize(db_path)  # Same startup migration used when the backend restarts.
+    def unexpected_provider_call(*args, **kwargs):
+        pytest.fail('Reading saved imports must not call Spotify')
+    monkeypatch.setattr(festivals, '_spotify_api_get', unexpected_provider_call)
+    assert signed.get('/api/v1/spotify/status').json() == {'connected': False}
+    assert signed.get('/api/v1/spotify/imported').json() == saved
