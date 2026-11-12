@@ -82,7 +82,7 @@ struct PerformanceDetailView: View {
             }
         }.navigationTitle("Performance").navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $editing) { PerformanceForm(existing: performance) }
-            .sheet(isPresented: $editPlan) { PersonalPlanEditor() }
+            .sheet(isPresented: $editPlan) { PersonalPlanEditor(selectedItem: store.personalItems.first { $0.performanceId == performance.id }, adding: !store.personalItems.contains { $0.performanceId == performance.id }) }
             .confirmationDialog("Delete this festival performance?", isPresented: $deleting, titleVisibility: .visible) {
                 Button("Delete performance", role: .destructive) { Task { if await store.perform({ try await store.deletePerformance(performance) }) { dismiss() } } }
             } message: { Text("This can affect schedules using the performance. The server will validate whether it can be deleted.") }

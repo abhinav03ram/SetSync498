@@ -2,8 +2,7 @@ import SwiftUI
 struct GroupView: View {
     @Environment(AppStore.self) private var store
     @State private var creating = false
-    @State private var inviting = false
-    @State private var removing: GroupMember?
+    @State private var memberDraft: MemberChangesDraft?
     @State private var showSettings = false
     var body: some View {
         Screen {
@@ -20,21 +19,26 @@ struct GroupView: View {
                     Text(store.festival?.location ?? "Festival planning, together").font(.subheadline).foregroundStyle(.secondary)
                     Text("Group ID: \(store.selectedGroupID ?? "")").font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
                 }
-                Eyebrow("Members · \(store.members.count)")
+                HStack {
+                    Eyebrow("Members · \(store.members.count)")
+                    Spacer()
+                    Button { if let id = store.selectedGroupID { memberDraft = MemberChangesDraft(groupID: id) } } label: { Label("Edit", systemImage: "pencil") }.font(.subheadline.weight(.medium)).disabled(!store.writable)
+                }
                 Card {
                     ForEach(store.members, id: \.userId) { member in
                         HStack {
                             Text(String(store.person(member.userId).prefix(1))).font(.headline).frame(width: 38, height: 38).background(.quaternary, in: Circle())
                             VStack(alignment: .leading, spacing: 3) { Text(store.person(member.userId) + (member.userId == store.user?.id ? " (you)" : "")).fontWeight(.medium); Text(member.userId == store.group?.creatorId ? "Organizer" : "Member").font(.caption).foregroundStyle(.secondary) }
                             Spacer()
-                            if store.isOrganizer && member.userId != store.user?.id { Button("Remove", role: .destructive) { removing = member }.font(.caption).disabled(!store.writable) }
+                            if store.isOrganizer {
+                                Button { if let id = store.selectedGroupID { memberDraft = MemberChangesDraft(groupID: id, initialRemoval: member.userId) } } label: { Image(systemName: "minus.circle.fill").font(.title3).foregroundStyle(.red) }.frame(minWidth: 44, minHeight: 44).accessibilityLabel("Remove " + store.person(member.userId)).disabled(!store.writable || member.userId == store.user?.id || member.userId == store.group?.creatorId)
+                            }
                         }
                         if member.userId != store.members.last?.userId { Divider() }
                     }
                     ForEach(store.sentInvitations.filter { $0.groupId == store.selectedGroupID && $0.status == "pending" }) { invitation in
                         Label("\(store.person(invitation.invitedUserId)) · invited", systemImage: "envelope").font(.subheadline).foregroundStyle(.secondary)
                     }
-                    Button { inviting = true } label: { Label("Invite friends", systemImage: "person.badge.plus").frame(maxWidth: .infinity, alignment: .leading) }.disabled(!store.writable)
                 }
                 Eyebrow("Festival")
                 NavigationLink { FestivalDataView() } label: { Card { ActionRow(title: "Festival data", subtitle: "Lineup, stages, and published times", symbol: "music.note.list") } }.buttonStyle(.plain)
@@ -58,12 +62,8 @@ struct GroupView: View {
         .navigationTitle("Group")
         .toolbar { ToolbarItem(placement: .topBarTrailing) { Button { showSettings = true } label: { Image(systemName: "person.crop.circle") }.accessibilityLabel("Account and offline settings") } }
         .sheet(isPresented: $creating) { CreateGroupView() }
-        .sheet(isPresented: $inviting) { InviteView() }
+        .sheet(item: $memberDraft) { draft in MemberEditorView(draft: draft) }
         .sheet(isPresented: $showSettings) { AccountView() }
-        .confirmationDialog("Remove \(removing.map { store.person($0.userId) } ?? "member")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
-            if let member = removing { Button("Remove member", role: .destructive) { Task { await store.perform { try await store.removeMember(member.userId) }; removing = nil } } }
-            Button("Keep member", role: .cancel) { removing = nil }
-        } message: { Text("They will no longer count toward group planning. They need a new invitation to rejoin.") }
         .refreshable { if !store.offline { await store.perform { try await store.refresh() } } }
     }
 }
@@ -85,33 +85,65 @@ struct CreateGroupView: View {
         }
     }
 }
-struct InviteView: View {
+struct MemberEditorView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @State private var selected: Set<String> = []
+    let draft: MemberChangesDraft
     @State private var userID = ""
-    @State private var queue: [String] = []
-    private var contacts: [String] { DemoFixture.people.keys.filter { id in !store.members.contains { $0.userId == id } && id != store.user?.id }.sorted() }
+    private var existingIDs: Set<String> { Set(store.members.map(\.userId)).union(store.sentInvitations.filter { $0.status == "pending" }.map(\.invitedUserId)) }
+    private var contacts: [String] { DemoFixture.people.keys.filter { !existingIDs.contains($0) && $0 != store.user?.id }.sorted() }
+    private var typedID: String? { userID.nonempty.flatMap { UUID(uuidString: $0)?.uuidString.lowercased() } }
     var body: some View {
-        SheetShell(title: "Invite friends") {
+        SheetShell(title: "Edit members") {
             Form {
-                Section { Text("Invite friends to \(store.group?.name ?? "your group"). They can review the invitation before joining.") }
+                Section("In \(store.group?.name ?? "your group")") {
+                    ForEach(store.members, id: \.userId) { member in
+                        let removing = draft.removalIDs.contains(member.userId)
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(store.person(member.userId) + (member.userId == store.user?.id ? " (you)" : "")).fontWeight(.medium).strikethrough(removing).foregroundStyle(removing ? Color.red : .primary)
+                                Text(removing ? "Will be removed" : member.userId == store.group?.creatorId ? "Organizer" : "Member").font(.caption).foregroundStyle(removing ? Color.red : .secondary)
+                            }
+                            Spacer()
+                            if removing { Button("Undo") { draft.removalIDs.remove(member.userId) }.font(.subheadline.weight(.semibold)) }
+                            else if store.isOrganizer {
+                                Button { draft.removalIDs.insert(member.userId) } label: { Image(systemName: "minus.circle.fill").font(.title3).foregroundStyle(.red) }.frame(minWidth: 44, minHeight: 44).accessibilityLabel("Stage removal of " + store.person(member.userId)).disabled(member.userId == store.user?.id || member.userId == store.group?.creatorId)
+                            }
+                        }.listRowBackground(removing ? Color.red.opacity(0.10) : Color(uiColor: .secondarySystemGroupedBackground))
+                    }
+                }
                 if store.isDemo {
-                    Section("Demo contacts") {
-                        ForEach(contacts, id: \.self) { id in Button { if selected.contains(id) { selected.remove(id) } else { selected.insert(id) } } label: { HStack { Text(store.person(id)); Spacer(); Image(systemName: selected.contains(id) ? "checkmark.circle.fill" : "circle") } } }
-                        if contacts.isEmpty { Text("All demo contacts are already members. Remove a member to invite them again.").foregroundStyle(.secondary) }
+                    Section("Invite contacts") {
+                        ForEach(contacts, id: \.self) { id in invitationRow(id) }
+                        if contacts.isEmpty { Text("All demo contacts are already members or invited.").font(.caption).foregroundStyle(.secondary) }
                     }
                 }
                 Section("Invite by SetSync user ID") {
-                    TextField("Friend’s user ID", text: $userID).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Button("Add to invitations") { if let id = userID.nonempty, UUID(uuidString: id) != nil, !queue.contains(id) { queue.append(id); userID = "" } }.disabled(UUID(uuidString: userID) == nil)
-                    ForEach(queue, id: \.self) { id in HStack { Text(store.person(id)); Spacer(); Button("Remove") { queue.removeAll { $0 == id } } } }
+                    HStack {
+                        TextField("Friend’s user ID", text: $userID).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        Button("Add") { if let id = typedID { draft.invitationIDs.insert(id); userID = "" } }.disabled(typedID == nil || existingIDs.contains(typedID ?? "") || draft.invitationIDs.contains(typedID ?? ""))
+                    }
+                    ForEach(draft.invitationIDs.filter { !store.isDemo || !contacts.contains($0) }.sorted(), id: \.self) { id in invitationRow(id) }
                 }
-                Section { PrimaryButton(title: "Send \(Set(queue).union(selected).count) invitations", enabled: store.writable && !Set(queue).union(selected).isEmpty) {
-                    Task { if await store.perform({ try await store.invite(Array(Set(queue).union(selected))) }) { dismiss() } }
-                } }
-            }
-        }
+            }.disabled(!store.writable)
+                .safeAreaInset(edge: .bottom) {
+                    VStack(spacing: 6) {
+                        PrimaryButton(title: "Confirm changes", enabled: store.writable && draft.hasChanges) { Task { if await store.perform({ try await draft.confirm(store: store) }) { dismiss() } } }
+                        Text("Invite \(draft.invitationIDs.count) · Remove \(draft.removalIDs.count)").font(.caption).foregroundStyle(.secondary)
+                    }.padding(16).background(.regularMaterial)
+                }
+        }.interactiveDismissDisabled(store.busy)
+    }
+    private func invitationRow(_ id: String) -> some View {
+        let selected = draft.invitationIDs.contains(id)
+        return Button { if selected { draft.invitationIDs.remove(id) } else { draft.invitationIDs.insert(id) } } label: {
+            HStack {
+                Image(systemName: selected ? "checkmark.square.fill" : "square").font(.title3).foregroundStyle(selected ? Color.green : .secondary)
+                Text(store.person(id)).foregroundStyle(.primary)
+                Spacer()
+                if selected { Text("Will be invited").font(.caption).foregroundStyle(.green) }
+            }.frame(minHeight: 36)
+        }.accessibilityLabel("Invite " + store.person(id)).accessibilityValue(selected ? "Selected" : "Not selected")
     }
 }
 struct AccountView: View {

@@ -3,7 +3,7 @@ struct PlanView: View {
     @Environment(AppStore.self) private var store
     @State private var describe = false
     @State private var options = false
-    @State private var editing = false
+    @State private var editEntry: PersonalEditEntry?
     @State private var meetup = false
     @State private var proposal = false
     @State private var manual = false
@@ -56,7 +56,7 @@ struct PlanView: View {
                     Eyebrow("Next in \(store.scope == .mine ? "my plan" : "the group plan")")
                     if let next = upcoming {
                         NavigationLink { if let p = store.performance(next) { PerformanceDetailView(performance: p) } else { PlanningInputsView() } } label: {
-                            Card { Text(store.title(next)).font(.title2.bold()); Text(store.subtitle(next)).foregroundStyle(.secondary); Text(FestivalClock.range(next.startTime, next.endTime)).font(.headline); Label(store.attendance(next), systemImage: "person.2").font(.caption).foregroundStyle(.secondary) }
+                            Card { HStack { Text(store.title(next)).font(.title2.bold()); Spacer(); Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) }; Text(store.subtitle(next)).foregroundStyle(.secondary); Text(FestivalClock.range(next.startTime, next.endTime)).font(.headline); Label(store.attendance(next), systemImage: "person.2").font(.caption).foregroundStyle(.secondary) }
                         }.buttonStyle(.plain)
                     } else { Card { Text("Nothing else scheduled").font(.headline); Text("Add a performance or enjoy some free time.").font(.subheadline).foregroundStyle(.secondary) } }
                     HStack { Eyebrow("Next meetup"); Spacer(); Button { meetup = true } label: { Image(systemName: "plus.circle") }.accessibilityLabel("Create meetup").disabled(!store.writable) }
@@ -67,16 +67,25 @@ struct PlanView: View {
                     Eyebrow("Agenda · \(store.scope == .mine ? "my plan" : "group")")
                     if store.visibleItems.isEmpty { Card { Text("No agenda items yet").foregroundStyle(.secondary) } }
                     ForEach(store.visibleItems) { item in
-                        NavigationLink { if let p = store.performance(item) { PerformanceDetailView(performance: p) } else { PlanningInputsView() } } label: { Card { AgendaRow(item: item) } }.buttonStyle(.plain)
+                        if store.scope == .mine && !store.offline {
+                            Button { editEntry = .event(item) } label: { Card { HStack { AgendaRow(item: item); Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) } } }.buttonStyle(.plain).accessibilityLabel("Edit attendance for " + store.title(item)).disabled(!store.writable)
+                        } else {
+                            NavigationLink { if let p = store.performance(item) { PerformanceDetailView(performance: p) } else { PlanningInputsView() } } label: { Card { HStack { AgendaRow(item: item); Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) } } }.buttonStyle(.plain)
+                        }
                     }
                     NavigationLink { PlanningInputsView() } label: { Label("Planning inputs", systemImage: "slider.horizontal.3") }
                     NavigationLink { GroupPlansView() } label: { Label("Manage group plans", systemImage: "rectangle.stack") }
                 }
             }
         }.navigationTitle("Plan")
+            .safeAreaInset(edge: .bottom) {
+                if store.scope == .mine && store.activeSchedule != nil {
+                    HStack { Spacer(); Button { editEntry = .add } label: { Image(systemName: "plus").font(.title2.weight(.medium)).frame(width: 56, height: 56).foregroundStyle(.white).background(SetSyncStyle.accent, in: Circle()).shadow(color: .black.opacity(0.15), radius: 5, y: 2) }.accessibilityLabel("Add an event to my schedule").accessibilityIdentifier("plan.addEvent").disabled(!store.writable) }.padding(.horizontal, 20).padding(.vertical, 8)
+                }
+            }
             .sheet(isPresented: $describe) { DescribeRequestView() }
             .sheet(isPresented: $options) { ScheduleOptionsView { options = false } }
-            .sheet(isPresented: $editing) { PersonalPlanEditor() }
+            .sheet(item: $editEntry) { entry in PersonalPlanEditor(selectedItem: entry.item, adding: entry.isAdd) }
             .sheet(isPresented: $meetup) { MeetupForm() }
             .sheet(isPresented: $proposal) { MeetupProposalView() }
             .sheet(isPresented: $fixing) { TimingFixView(walkMinutes: walkingMinutes) }
@@ -84,14 +93,20 @@ struct PlanView: View {
                 TextField("Plan name", text: $planName)
                 Button("Create") { Task { await store.perform { try await store.createSchedule(name: planName.nonempty ?? "Festival plan") } } }
                 Button("Cancel", role: .cancel) {}
-            } message: { Text("After creating the plan, use Edit to add whole performances to your own schedule.") }
+            } message: { Text("After creating the plan, use the + button to add whole performances to your own schedule.") }
             .refreshable { if !store.offline { await store.perform { try await store.refresh() } } }
     }
     @ViewBuilder private var planActions: some View {
-        Button { editing = true } label: { Label("Edit mine", systemImage: "pencil") }.disabled(!store.writable)
         Button { describe = true } label: { Label("Describe", systemImage: "sparkles") }.disabled(!store.writable)
         Button { generate() } label: { Label("Compare", systemImage: "rectangle.split.2x1") }.disabled(!store.writable)
         Button { do { try store.saveOffline() } catch { store.errorMessage = error.localizedDescription } } label: { Label("Save offline", systemImage: "arrow.down.circle") }.disabled(store.offline || store.busy)
     }
     private func generate() { Task { if await store.perform({ try await store.generate() }) { options = true } } }
+}
+
+private enum PersonalEditEntry: Identifiable {
+    case add, event(ScheduleItem)
+    var id: String { switch self { case .add: "add"; case .event(let item): item.id } }
+    var item: ScheduleItem? { if case .event(let item) = self { item } else { nil } }
+    var isAdd: Bool { if case .add = self { true } else { false } }
 }

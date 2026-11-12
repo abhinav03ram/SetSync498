@@ -1,28 +1,57 @@
 import SwiftUI
 struct ScheduleOptionsView: View {
     var onApplied: () -> Void = {}
-    @Environment(AppStore.self) private var store
     var body: some View {
-        SheetShell(title: "Schedule options") {
-            Screen {
-                Text("Find the right balance").font(.title2.bold())
-                Text("Compare everyone’s favorites with time together. Review an option before changing the group plan.").foregroundStyle(.secondary)
-                if store.options.isEmpty { EmptyState(symbol: "rectangle.stack", title: "No feasible options", message: "Try relaxing a constraint or adding more preferences.") }
-                ForEach(Array(store.options.enumerated()), id: \.element.id) { index, option in
-                    let details = store.details(option)
-                    Card {
-                        Eyebrow("Option \(index + 1)")
-                        Text(option.optionType.replacingOccurrences(of: "_", with: " ").capitalized).font(.title3.bold())
-                        Text("Score \(option.score.formatted(.number.precision(.fractionLength(2))))").font(.caption).foregroundStyle(.secondary)
-                        if let missed = details.missedMustSees { Label(missed.isEmpty ? "No Must Sees missed" : "Missed: " + missed.joined(separator: ", "), systemImage: missed.isEmpty ? "checkmark.circle" : "exclamationmark.circle").font(.subheadline) }
-                        if let minutes = details.togetherMinutes { Label("\(minutes) min planned together", systemImage: "person.2").font(.subheadline) }
-                        NavigationLink { OptionExplanationView(option: option, onApplied: onApplied) } label: { Label("Why this plan?", systemImage: "questionmark.circle") }
-                        NavigationLink { OptionReviewView(option: option, onApplied: onApplied) } label: { Text("Review this plan").fontWeight(.semibold).frame(maxWidth: .infinity).padding(12).foregroundStyle(.white).background(SetSyncStyle.accent, in: RoundedRectangle(cornerRadius: 10)) }.buttonStyle(.plain)
-                    }
-                }
-                NavigationLink { PlanningInputsView() } label: { Text("Adjust planning inputs") }
+        SheetShell(title: "Schedule options") { ScheduleOptionsContent(onApplied: onApplied) }
+    }
+}
+
+/// Shared by ordinary generation and the direct natural-language review flow.
+struct ScheduleOptionsContent: View {
+    var onApplied: () -> Void = {}
+    @Environment(AppStore.self) private var store
+    @State private var pager = OptionPager()
+    var body: some View {
+        Screen {
+            if store.options.isEmpty {
+                EmptyState(symbol: "rectangle.stack", title: "No feasible options", message: "Try relaxing a constraint or adding more preferences.")
+            } else if store.options.indices.contains(pager.index) {
+                HStack {
+                    Button { pager.previous() } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44).background(.quaternary, in: Circle()) }
+                        .disabled(pager.index == 0).accessibilityLabel("Previous schedule option")
+                    Spacer()
+                    VStack(spacing: 6) {
+                        Text("Option \(pager.index + 1) of \(store.options.count)").font(.subheadline.bold())
+                        if store.options.count <= 8 { HStack(spacing: 5) { ForEach(store.options.indices, id: \.self) { index in Circle().fill(index == pager.index ? SetSyncStyle.accent : Color.secondary.opacity(0.3)).frame(width: 5, height: 5) } }.accessibilityHidden(true) }
+                    }.accessibilityIdentifier("scheduleOptions.position")
+                    Spacer()
+                    Button { pager.next(count: store.options.count) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44).background(SetSyncStyle.accent.opacity(0.12), in: Circle()) }
+                        .disabled(pager.index == store.options.count - 1).accessibilityLabel("Next schedule option")
+                }.buttonStyle(.plain)
+                optionCard(store.options[pager.index])
             }
-        }
+            NavigationLink { PlanningInputsView() } label: { Text("Adjust inputs").underline().font(.subheadline) }.frame(maxWidth: .infinity)
+        }.navigationTitle("Schedule options").navigationBarTitleDisplayMode(.inline)
+            .onChange(of: store.options.map(\.id)) { _, _ in pager.reset() }
+    }
+    private func optionCard(_ option: ScheduleOption) -> some View {
+        let details = store.details(option)
+        return Card {
+            Text(option.optionType.replacingOccurrences(of: "_", with: " ").capitalized).font(.title3.bold())
+            if let missed = details.missedMustSees { Label(missed.isEmpty ? "All Must Sees covered" : "Missed: " + missed.joined(separator: ", "), systemImage: missed.isEmpty ? "checkmark.circle.fill" : "exclamationmark.circle").font(.caption.weight(.medium)).foregroundStyle(missed.isEmpty ? Color.green : Color.orange) }
+            if let minutes = details.togetherMinutes { Text("\(minutes) min together").font(.caption).foregroundStyle(.secondary) }
+            Divider()
+            ForEach(details.items.sorted { FestivalClock.before($0.startTime, $1.startTime) }) { item in AgendaRow(item: item) }
+            if details.items.isEmpty { Text(details.explanation ?? "Review this option’s details before applying.").font(.subheadline).foregroundStyle(.secondary) }
+            ViewThatFits(in: .horizontal) {
+                HStack { optionLinks(option) }
+                VStack { optionLinks(option) }
+            }
+        }.accessibilityIdentifier("scheduleOptions.currentOption")
+    }
+    @ViewBuilder private func optionLinks(_ option: ScheduleOption) -> some View {
+        NavigationLink { OptionExplanationView(option: option, onApplied: onApplied) } label: { Text("Why this plan?").font(.subheadline).frame(maxWidth: .infinity).padding(.vertical, 12) }.buttonStyle(.bordered)
+        NavigationLink { OptionReviewView(option: option, onApplied: onApplied) } label: { Text("Review this plan").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 12) }.buttonStyle(.borderedProminent).tint(SetSyncStyle.accent)
     }
 }
 struct OptionExplanationView: View {

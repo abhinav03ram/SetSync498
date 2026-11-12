@@ -67,8 +67,6 @@ struct ArtistDetailView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openURL) private var openURL
     let artistID: String
-    @State private var undoPriority: Priority?
-    @State private var canUndo = false
     var body: some View {
         Screen {
             VStack(alignment: .leading, spacing: 12) {
@@ -79,12 +77,10 @@ struct ArtistDetailView: View {
             Card {
                 Eyebrow("Your artist preference")
                 PriorityPicker(selected: store.priority(artistID)) { priority in
-                    let previous = store.priority(artistID)
-                    Task { if await store.perform({ try await store.setPriority(artistID, priority) }) { undoPriority = previous; canUndo = true } }
+                    Task { await store.perform { try await store.changePreference(artistID, to: priority) } }
                 }.disabled(!store.writable || store.group == nil)
                 Text("Applies to every performance by this artist in your group.").font(.caption).foregroundStyle(.secondary)
-                if canUndo { Button("Undo preference change") { Task { if await store.perform({ try await store.setPriority(artistID, undoPriority) }) { canUndo = false } } }.disabled(!store.writable) }
-                if store.priority(artistID) != nil { Button("Clear preference", role: .destructive) { Task { await store.perform { try await store.setPriority(artistID, nil) } } }.font(.caption).disabled(!store.writable) }
+                if store.priority(artistID) != nil { Button("Clear preference", role: .destructive) { Task { await store.perform { try await store.changePreference(artistID, to: nil) } } }.font(.caption).disabled(!store.writable) }
             }
             Eyebrow("Performances")
             ForEach(store.performances.filter { $0.artistId == artistID }.sorted { FestivalClock.before($0.startTime, $1.startTime) }) { p in

@@ -13,14 +13,14 @@ Demo: Alex, Forest Crew, all seven artists, Echo's two sets, a group plan and a 
 | Reference flow | Native implementation |
 | --- | --- |
 | Artist preferences | Lineup → artist → Must See/Interested/Skip, undo and clear; all performances share artist preference |
-| Natural language | Plan → Describe → interpret → editable fields → apply inputs → generate options |
+| Natural language | Plan → Describe → interpret → editable fields → Generate options → single-option arrow browser |
 | Group compromise | Generate/Compare → options → explanation → preview → organizer applies |
-| Personal schedule | Edit mine → remove/add full sets → timing checks → review → save only personal rows |
+| Personal schedule | Mine → event chevron → colored replace/remove actions; bottom + adds full sets; review/save only personal rows |
 | Meetup creation | New meetup → location/time → whole-group recipients → preview → share |
 | Offline information | Save offline → saved-copy mode → read-only plan, lineup, performance and meetup details |
 | Changed meetup | Explicitly labeled demo proposal → review → reject/accept; production limitation below |
 | Group creation | Group → create → festival selection → invite |
-| Member management | Invite registered users by UUID; demo contacts; remove with confirmation; accept/reject incoming invitations |
+| Member management | Unified Edit members: stage UUID/demo-contact invitations and removals, Undo, Confirm changes; accept/reject incoming invitations |
 | Performance management | Group → Festival data → add/edit/delete, with end-after-start validation |
 | Search | Lineup → server search with query escaping, day/stage/Must See filters; local search in saved mode |
 | Spotify | Secure system web authorization → matching artists → review → import and apply preferences; preserve existing choices |
@@ -60,3 +60,5 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild \
 ```
 
 See VALIDATION.md for actual executed results and remaining runtime limits.
+
+The five presentation-driven revisions and their validation are tracked in [FINAL-UIUX-CHANGES.md](FINAL-UIUX-CHANGES.md).
