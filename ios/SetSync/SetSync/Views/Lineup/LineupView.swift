@@ -10,7 +10,7 @@ struct LineupView: View {
     @State private var searchError: String?
     private var filtered: [Performance] {
         (results ?? store.performances).filter { p in
-            (day.isEmpty || p.startTime.hasPrefix(day)) && (stageID.isEmpty || p.stageId == stageID) && (!mustOnly || store.priority(p.artistId) == .mustSee)
+            (day.isEmpty || FestivalClock.dayKey(p.startTime) == day) && (stageID.isEmpty || p.stageId == stageID) && (!mustOnly || store.priority(p.artistId) == .mustSee)
         }.sorted { FestivalClock.before($0.startTime, $1.startTime) }
     }
     private var artists: [String] { Array(Set(filtered.map(\.artistId))).sorted { store.artist($0) < store.artist($1) } }

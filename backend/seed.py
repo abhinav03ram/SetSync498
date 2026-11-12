@@ -13,7 +13,9 @@ def seed(path=None):
         for i, name in enumerate(["Alex", "Sam", "Jordan", "Daniel"], 1):
             if not db.execute("SELECT 1 FROM users WHERE id=?", (uid(i),)).fetchone():
                 db.execute("INSERT INTO users VALUES (?,?,?,?,?)", (uid(i), name, name.lower()+"@example.com", hash_password("demo-password"), now))
-        db.execute("INSERT OR IGNORE INTO festivals VALUES (?,?,?,?,?)", (uid(10), "Electric Forest — fictional sample lineup", "Demo forest", "2026-11-12", "2026-11-13"))
+        db.execute("INSERT OR IGNORE INTO festivals(id,name,location,start_date,end_date,timezone) VALUES (?,?,?,?,?,?)", (uid(10), "Electric Forest — fictional sample lineup", "Demo forest", "2026-11-12", "2026-11-13", "America/Detroit"))
+        # Databases seeded before festivals had a timezone got the 'UTC' default.
+        db.execute("UPDATE festivals SET timezone='America/Detroit' WHERE id=?", (uid(10),))
         for i in range(2):
             db.execute("INSERT OR IGNORE INTO stages VALUES (?,?,?,?)", (uid(20+i), uid(10), ["Grove", "Canopy"][i], "Demo grounds"))
         for i,name in enumerate(["Nova", "Echo", "Lumen", "Vale", "Kestrel", "Harbor", "Mira Sol"]):

@@ -167,7 +167,7 @@ def create_festival(body: FestivalCreateRequest, user=Depends(current_user), db=
     if body.start_date and body.end_date and body.end_date < body.start_date:
         raise HTTPException(422, "end_date must not precede start_date")
     ident = str(uuid4())
-    db.execute("INSERT INTO festivals VALUES (?,?,?,?,?)", (ident, body.name, body.location, body.start_date.isoformat() if body.start_date else None, body.end_date.isoformat() if body.end_date else None))
+    db.execute("INSERT INTO festivals(id,name,location,start_date,end_date,timezone) VALUES (?,?,?,?,?,?)", (ident, body.name, body.location, body.start_date.isoformat() if body.start_date else None, body.end_date.isoformat() if body.end_date else None, body.timezone))
     return _row(Festival, db.execute("SELECT * FROM festivals WHERE id=?", (ident,)).fetchone())
 
 

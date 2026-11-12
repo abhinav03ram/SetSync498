@@ -34,6 +34,15 @@ def test_festival_create_read_and_persistence(client, db_path):
     with transaction(db_path) as db:
         assert db.execute("SELECT name FROM festivals WHERE id=?", (festival["id"],)).fetchone()[0] == "Test Fest"
     assert any(row["id"] == festival["id"] for row in client.get("/api/v1/festivals").json())
+    assert festival["timezone"] == "UTC"
+
+
+def test_festival_timezone_is_stored_and_validated(client):
+    as_user(client)
+    created = client.post("/api/v1/festivals", json={"name": "West Fest", "timezone": "America/Los_Angeles"})
+    assert created.status_code == 200
+    assert client.get(f"/api/v1/festivals/{created.json()['id']}").json()["timezone"] == "America/Los_Angeles"
+    assert client.post("/api/v1/festivals", json={"name": "Bad Fest", "timezone": "Mars/Olympus"}).status_code == 422
 
 
 def test_performance_create_edit_delete_and_search(client, db_path):

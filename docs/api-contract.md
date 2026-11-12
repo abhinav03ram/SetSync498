@@ -108,6 +108,7 @@ Fields marked optional may be omitted; nullable fields accept null.
 - `location` (optional): `{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Location"}`
 - `start_date` (optional): `{"anyOf":[{"type":"string","format":"date"},{"type":"null"}],"title":"Start Date"}`
 - `end_date` (optional): `{"anyOf":[{"type":"string","format":"date"},{"type":"null"}],"title":"End Date"}`
+- `timezone` (optional): `{"type":"string","default":"UTC","title":"Timezone"}` IANA zone where the festival takes place (e.g. `America/Detroit`); clock times people type are read in it. Unknown names are rejected with 422.
 
 ### FestivalCreateRequest
 
@@ -115,6 +116,7 @@ Fields marked optional may be omitted; nullable fields accept null.
 - `location` (optional): `{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Location"}`
 - `start_date` (optional): `{"anyOf":[{"type":"string","format":"date"},{"type":"null"}],"title":"Start Date"}`
 - `end_date` (optional): `{"anyOf":[{"type":"string","format":"date"},{"type":"null"}],"title":"End Date"}`
+- `timezone` (optional): `{"type":"string","default":"UTC","title":"Timezone"}` IANA zone where the festival takes place (e.g. `America/Detroit`); clock times people type are read in it. Unknown names are rejected with 422.
 
 ### Group
 

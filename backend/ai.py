@@ -4,7 +4,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException
 from .schemas import *
 from .dependencies import get_db, require_member
-from .ai_constraints import ConstraintError, validate_constraint
+from .ai_constraints import ConstraintError, festival_zone, validate_constraint
 from .ai_parser import DEMO_NOTE, build_constraints, demo_parse, describe
 from .ai_llm import ProviderError, llm_configured, llm_parse
 from .ai_scheduling import get_scheduling_engine, load_scheduling_input
@@ -143,6 +143,7 @@ def suggest_schedules(group_id: UUID, body: NaturalLanguageRequest, user=Depends
 @router.post("/groups/{group_id}/ai/explain-conflict", response_model=ExplanationResponse)
 def explain_conflict(group_id: UUID, body: ConflictRequest, user=Depends(require_member), db=Depends(get_db)):
     group = load_group(db, group_id)
+    festival = load_festival(db, group["festival_id"])
     performances = load_performances(db, group["festival_id"], body.performance_ids)
-    explanation = explain_conflicts(db, group["id"], performances)
+    explanation = explain_conflicts(db, group["id"], performances, festival_zone(festival))
     return ExplanationResponse(explanation=explanation)

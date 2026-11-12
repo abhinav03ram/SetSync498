@@ -40,7 +40,7 @@ Times are timezone-aware ISO-8601. Artists must perform at the group's festival;
   20 s timeout, input ≤ 2000 chars, JSON output checked against a schema. On failure: 502, never a demo fallback.
 - Both parsers only return names and clock times; ids and timestamps come from the database.
 - Clock times use the date in the text (`2026-11-13`), else the festival's only day with sets; otherwise 422 "Ambiguous day".
-  Clock times are read in `SETSYNC_FESTIVAL_TIMEZONE` (default `UTC`).
+  Clock times are read in the festival's `timezone` (an IANA name such as `America/Detroit`), so "6 pm" means 6 pm where the festival is held.
 
 ## Scheduling engine contract (Agent 4)
 

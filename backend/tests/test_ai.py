@@ -151,9 +151,10 @@ def test_parse_supported_phrases(client, login):
     assert found["required_artist"] == {"artist_id": NOVA}
     assert found["excluded_artist"] == {"artist_id": KESTREL}
     assert found["break"]["duration_minutes"] == 30
-    assert found["break"]["start"].startswith("2026-11-12T18:00:00")
-    assert found["break"]["end"].startswith("2026-11-12T20:00:00")
-    assert found["time_window"]["end"].startswith("2026-11-12T21:00:00")
+    # The demo festival is in America/Detroit (UTC-5 in November): "6 pm" is 18:00 there.
+    assert found["break"]["start"] == "2026-11-12T18:00:00-05:00"
+    assert found["break"]["end"] == "2026-11-12T20:00:00-05:00"
+    assert found["time_window"]["end"] == "2026-11-12T21:00:00-05:00"
     assert found["togetherness"] == {}
     assert found["max_walking_time"] == {"max_minutes": None}
     assert all(c["user_id"] == MEMBER for c in body["constraints"])
@@ -165,7 +166,17 @@ def test_parse_stage_and_meetup(client, login):
     found = {c["type"]: json.loads(c["parameters_json"]) for c in body["constraints"]}
     assert found["preferred_stage"] == {"stage_id": GROVE}
     assert found["meetup"]["location"] == "Canopy"
-    assert found["meetup"]["time"].startswith("2026-11-12T19:30:00")
+    assert found["meetup"]["time"] == "2026-11-12T19:30:00-05:00"
+
+
+def test_parse_reads_clock_times_in_each_festivals_timezone(client, login, db_path):
+    with transaction(db_path) as db:
+        db.execute("UPDATE festivals SET timezone='America/Los_Angeles' WHERE id=?", (uid(10),))
+    login(MEMBER)
+    body = parse(client, "30-minute dinner between 6 and 8 pm").json()
+    found = json.loads(body["constraints"][0]["parameters_json"])
+    assert found["start"] == "2026-11-12T18:00:00-08:00"
+    assert found["end"] == "2026-11-12T20:00:00-08:00"
 
 
 def test_parsed_constraints_can_be_saved_and_parse_does_not_save(client, login):
@@ -286,7 +297,8 @@ def test_explain_overlap_and_competing_must_sees(client, login):
     response = explain(client, [NOVA_SET, ECHO_SET])
     assert response.status_code == 200
     text = response.json()["explanation"]
-    assert "Nova (Grove, 14:00-15:00) and Echo (Canopy, 14:00-15:00) overlap by 60 min." in text
+    # Seeded sets start at 14:00 UTC, which is 09:00 at the (Detroit) festival.
+    assert "Nova (Grove, 09:00-10:00) and Echo (Canopy, 09:00-10:00) overlap by 60 min." in text
     assert "Picking Nova skips Echo, a must-see for Jordan." in text
     assert "Picking Echo skips Nova, a must-see for Alex, Sam." in text
 
@@ -297,7 +309,7 @@ def test_explain_stage_change_and_break(client, login):
     client.post(CONSTRAINTS, json=constraint("break", params))
     text = explain(client, [VALE_SET, NOVA_SET]).json()["explanation"]
     assert "Going from Grove to Canopy after Nova leaves 0 min to walk." in text
-    assert "Nova (Grove, 14:00-15:00) falls in Sam's dinner window (14:30-15:30, needs 30 min)." in text
+    assert "Nova (Grove, 09:00-10:00) falls in Sam's dinner window (09:30-10:30, needs 30 min)." in text
 
 
 def test_explain_no_conflict(client, login):
@@ -335,6 +347,18 @@ def test_llm_parse_uses_provider_and_grounds_result(client, login, monkeypatch):
     assert json.loads(body["constraints"][0]["parameters_json"]) == {"artist_id": NOVA}
     assert fake.sent["headers"]["Authorization"] == "Bearer test-key"
     assert "test-key" not in response.text
+
+
+def test_llm_break_is_read_in_festival_timezone(client, login, monkeypatch):
+    monkeypatch.setenv("AI_API_KEY", "test-key")
+    fake = llm_reply('{"drafts": [{"type": "break", "label": "break", "duration_minutes": 30, "start": "18:00", "end": "20:00"}]}')
+    monkeypatch.setattr(ai_llm.httpx, "post", fake)
+    login(MEMBER)
+    body = parse(client, "i need a 30 min break sometime between 6-8 pm").json()
+    found = json.loads(body["constraints"][0]["parameters_json"])
+    # Regression: this used to be stored as 18:00 UTC, which the app showed as 1-3 pm.
+    assert found["start"] == "2026-11-12T18:00:00-05:00"
+    assert found["end"] == "2026-11-12T20:00:00-05:00"
 
 
 def test_llm_bad_answer_is_provider_error(client, login, monkeypatch):

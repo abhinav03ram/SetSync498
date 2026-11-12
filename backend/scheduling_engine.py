@@ -24,10 +24,9 @@ scaled by the share of the set a member actually sees (after walking).
 from __future__ import annotations
 
 import json
-import os
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -68,15 +67,17 @@ def iso(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).isoformat()
 
 
-def _display_zone():
+def festival_zone(name) -> tzinfo:
+    """The festival's timezone (an IANA name such as "America/Detroit"); UTC if missing or unknown."""
     try:
-        return ZoneInfo(os.getenv("SETSYNC_FESTIVAL_TIMEZONE", "UTC"))
+        return ZoneInfo(name or "UTC")
     except (KeyError, ValueError):
         return timezone.utc
 
 
-def clock(moment: datetime) -> str:
-    return moment.astimezone(_display_zone()).strftime("%H:%M")
+def clock(moment: datetime, zone: tzinfo) -> str:
+    """Wall-clock time at the festival, e.g. "18:00"."""
+    return moment.astimezone(zone).strftime("%H:%M")
 
 
 def minutes_between(start: datetime, end: datetime) -> float:
@@ -95,20 +96,21 @@ class Slot:
     stage_name: str
     start: datetime
     end: datetime
+    zone: tzinfo = timezone.utc  # festival timezone, used only to display clock times
 
     @property
     def minutes(self) -> float:
         return minutes_between(self.start, self.end)
 
     def label(self) -> str:
-        return f"{self.artist_name} ({self.stage_name}, {clock(self.start)}-{clock(self.end)})"
+        return f"{self.artist_name} ({self.stage_name}, {clock(self.start, self.zone)}-{clock(self.end, self.zone)})"
 
 
 def slot_order(slot: Slot):
     return (slot.start, slot.end, slot.stage_name, slot.id)
 
 
-def load_slots(performances) -> list[Slot]:
+def load_slots(performances, zone: tzinfo = timezone.utc) -> list[Slot]:
     slots = []
     for row in performances or []:
         start, end = parse_time(row["start_time"]), parse_time(row["end_time"])
@@ -122,6 +124,7 @@ def load_slots(performances) -> list[Slot]:
             stage_name=row.get("stage_name") or str(row["stage_id"]),
             start=start,
             end=end,
+            zone=zone,
         ))
     return sorted(slots, key=slot_order)
 
@@ -159,6 +162,7 @@ class Context:
     by_id: dict
     members: list
     walk_minutes: float
+    zone: tzinfo = timezone.utc
     together_requested: bool = False
     notes: list = field(default_factory=list)
     applied: list = field(default_factory=list)
@@ -203,7 +207,7 @@ def _time_window(ctx, member, params):
     end = parse_time(params["end"]) if params.get("end") else None
     if start is None and end is None:
         raise ValueError("empty time window")
-    span = f"{clock(start) if start else '...'}-{clock(end) if end else '...'}"
+    span = f"{clock(start, ctx.zone) if start else '...'}-{clock(end, ctx.zone) if end else '...'}"
     for slot in ctx.slots:
         if (start and slot.start < start) or (end and slot.end > end):
             member.blocked.setdefault(slot.id, f"outside time window {span}")
@@ -225,7 +229,7 @@ def _meetup(ctx, member, params):
     member.meetups.append((start, end, location))
     for slot in ctx.slots:
         if slot.start < end and start < slot.end:
-            member.blocked.setdefault(slot.id, f"meetup at {location} {clock(start)}")
+            member.blocked.setdefault(slot.id, f"meetup at {location} {clock(start, ctx.zone)}")
 
 
 CONSTRAINT_HANDLERS = {
@@ -282,7 +286,8 @@ def apply_constraint(ctx: Context, constraint) -> None:
 
 
 def build_context(data: dict) -> Context:
-    slots = load_slots(data.get("performances"))
+    zone = festival_zone(data.get("timezone"))
+    slots = load_slots(data.get("performances"), zone)
     walk = float(data.get("walking_minutes", DEFAULT_WALK_MINUTES))
     member_ids = sorted({str(m) for m in data.get("members") or []})
     priorities = {(str(p["user_id"]), str(p["artist_id"])): p["priority"] for p in data.get("preferences") or []}
@@ -296,7 +301,7 @@ def build_context(data: dict) -> Context:
             if priority == "must_see":
                 member.must_see_artists.add(slot.artist_id)
         members.append(member)
-    ctx = Context(str(data.get("group_id")), slots, {s.id: s for s in slots}, members, walk)
+    ctx = Context(str(data.get("group_id")), slots, {s.id: s for s in slots}, members, walk, zone)
     for constraint in data.get("constraints") or []:
         apply_constraint(ctx, constraint)
     return ctx
@@ -545,9 +550,9 @@ def describe(ctx: Context, key: str, plans: dict) -> tuple[dict, float]:
         for slot, label in plan["dropped"]:
             tradeoffs.append(f"Skips {slot.label()} to fit the {label} break")
         for rule, start in plan["breaks"]:
-            tradeoffs.append(f"Takes {rule.label} break {clock(start)}-{clock(start + timedelta(minutes=rule.minutes))}")
+            tradeoffs.append(f"Takes {rule.label} break {clock(start, ctx.zone)}-{clock(start + timedelta(minutes=rule.minutes), ctx.zone)}")
         for rule in plan["unplaced"]:
-            tradeoffs.append(f"No room for {rule.label} break between {clock(rule.start)} and {clock(rule.end)}")
+            tradeoffs.append(f"No room for {rule.label} break between {clock(rule.start, ctx.zone)} and {clock(rule.end, ctx.zone)}")
         for slot in ctx.slots:
             if slot.id in member.blocked and attendance[slot.id] >= 2:
                 tradeoffs.append(f"Sits out {slot.label()} while friends go: {member.blocked[slot.id]}")
@@ -629,7 +634,8 @@ def generate_options(data: dict) -> list[ScheduleOption]:
 
     data keys: group_id, members, performances (id, artist_id, stage_id, start_time, end_time,
     optional artist_name/stage_name), preferences (user_id, artist_id, priority),
-    constraints ({user_id, type, parameters}), optional walking_minutes. Other keys are ignored.
+    constraints ({user_id, type, parameters}), optional walking_minutes, optional timezone (the
+    festival's IANA zone, used for clock times in tradeoff text; default UTC). Other keys are ignored.
     Returns fewer than three options when strategies coincide, and [] when there is nothing to plan.
     """
     ctx = build_context(data)
@@ -660,7 +666,7 @@ def generate_options(data: dict) -> list[ScheduleOption]:
 
 def load_scheduling_data(db, group_id) -> dict:
     """Read a group's members, festival performances, preferences and saved constraints."""
-    group = db.execute("SELECT id, festival_id FROM groups WHERE id=?", (str(group_id),)).fetchone()
+    group = db.execute("SELECT g.id, g.festival_id, f.timezone FROM groups g JOIN festivals f ON f.id=g.festival_id WHERE g.id=?", (str(group_id),)).fetchone()
     if group is None:
         raise LookupError(f"Group {group_id} not found")
     members = [r["user_id"] for r in db.execute("SELECT user_id FROM group_members WHERE group_id=? ORDER BY user_id", (group["id"],))]
@@ -673,7 +679,7 @@ def load_scheduling_data(db, group_id) -> dict:
     constraints = []
     for row in db.execute("SELECT user_id, type, parameters_json FROM scheduling_constraints WHERE group_id=? ORDER BY rowid", (group["id"],)):
         constraints.append(normalize_constraint(dict(row)))
-    return {"group_id": group["id"], "members": members, "performances": performances,
+    return {"group_id": group["id"], "timezone": group["timezone"], "members": members, "performances": performances,
             "preferences": preferences, "constraints": constraints}
 
 

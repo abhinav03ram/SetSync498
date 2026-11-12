@@ -1,5 +1,6 @@
 from .models import *
-from pydantic import Field
+from pydantic import Field, field_validator
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 class RegistrationRequest(Model):
     name: str = Field(min_length=1)
@@ -22,6 +23,18 @@ class FestivalCreateRequest(Model):
     location: str | None = None
     start_date: date | None = None
     end_date: date | None = None
+    # IANA zone where the festival takes place, e.g. "America/Detroit". Clock
+    # times people type ("6 pm") are read in this zone.
+    timezone: str = "UTC"
+
+    @field_validator("timezone")
+    @classmethod
+    def known_timezone(cls, value):
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError(f"Unknown timezone '{value}'; use an IANA name like 'America/Detroit'")
+        return value
 class PerformanceCreateRequest(Model):
     artist_id: UUID
     stage_id: UUID

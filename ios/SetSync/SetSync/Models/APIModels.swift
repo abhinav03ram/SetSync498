@@ -13,6 +13,8 @@ struct Festival: Codable, Identifiable, Sendable {
     let location: String?
     let startDate: String?
     let endDate: String?
+    /// IANA zone where the festival takes place, e.g. "America/Detroit". Optional so older saved copies still decode.
+    let timezone: String?
 }
 
 struct Stage: Codable, Identifiable, Sendable {
@@ -155,6 +157,7 @@ struct FestivalCreateRequest: Codable, Sendable {
     let location: String?
     let startDate: String?
     let endDate: String?
+    let timezone: String
 }
 
 struct GroupCreateRequest: Codable, Sendable {

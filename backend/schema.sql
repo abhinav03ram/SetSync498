@@ -1,5 +1,5 @@
 CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS festivals (id TEXT PRIMARY KEY, name TEXT NOT NULL, location TEXT, start_date TEXT, end_date TEXT);
+CREATE TABLE IF NOT EXISTS festivals (id TEXT PRIMARY KEY, name TEXT NOT NULL, location TEXT, start_date TEXT, end_date TEXT, timezone TEXT NOT NULL DEFAULT 'UTC');
 CREATE TABLE IF NOT EXISTS stages (id TEXT PRIMARY KEY, festival_id TEXT NOT NULL REFERENCES festivals(id), name TEXT NOT NULL, location TEXT);
 CREATE TABLE IF NOT EXISTS artists (id TEXT PRIMARY KEY, name TEXT NOT NULL, spotify_id TEXT);
 CREATE TABLE IF NOT EXISTS performances (id TEXT PRIMARY KEY, festival_id TEXT NOT NULL REFERENCES festivals(id), artist_id TEXT NOT NULL REFERENCES artists(id), stage_id TEXT NOT NULL REFERENCES stages(id), start_time TEXT NOT NULL, end_time TEXT NOT NULL, CHECK(end_time > start_time));

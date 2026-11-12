@@ -29,7 +29,9 @@ final class SetSyncTests: XCTestCase {
     @MainActor func testPersonalChangesDoNotMutateGroupPlan() async throws {
         let store = AppStore(repository: MockRepository())
         await store.start()
-        let groupBefore = try JSONEncoder().encode(store.groupItems)
+        // JSONEncoder's key order is not guaranteed between encodes; sort keys so only real changes differ.
+        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        let groupBefore = try encoder.encode(store.groupItems)
         let nova = DemoFixture.id(40)
         let echo = try XCTUnwrap(store.performances.first { $0.id == DemoFixture.id(44) })
         let changed = store.personalItems.filter { $0.performanceId != nova } + [store.item(for: echo)]
@@ -37,7 +39,7 @@ final class SetSyncTests: XCTestCase {
         XCTAssertFalse(store.personalItems.contains { $0.performanceId == nova })
         XCTAssertTrue(store.personalItems.contains { $0.performanceId == echo.id })
         try await store.loadSelection()
-        XCTAssertEqual(try JSONEncoder().encode(store.groupItems), groupBefore)
+        XCTAssertEqual(try encoder.encode(store.groupItems), groupBefore)
         XCTAssertTrue(store.personalItems.contains { $0.performanceId == echo.id })
     }
     @MainActor func testOfflineRoundTripAndMutationGuard() async throws {
@@ -144,5 +146,45 @@ extension SetSyncTests {
         let issues = AppStore.issues(items: [item("long", "17:00", "19:00"), item("short", "17:15", "17:45"), item("later", "18:00", "18:30")], performances: [], walkMinutes: 15)
         XCTAssertEqual(issues.count, 2)
         XCTAssertTrue(issues.allSatisfy(\.overlap))
+    }
+    @MainActor func testTimesAreShownInTheSelectedFestivalsTimezone() throws {
+        defer { FestivalClock.zone = TimeZone(identifier: "UTC")! }
+        let json = #"[{"id":"mi","name":"Michigan","timezone":"America/Detroit"},{"id":"ca","name":"California","timezone":"America/Los_Angeles"},{"id":"old","name":"Saved before timezones"}]"#
+        let festivals = try APIClient.decoder().decode([Festival].self, from: Data(json.utf8))
+        XCTAssertNil(festivals[2].timezone)
+        let store = AppStore(repository: MockRepository())
+        store.festivals = festivals
+        // A break typed as "6-8 pm" at a Michigan festival is stored as 18:00-05:00 and must read 6 pm, not 1 pm.
+        store.browsingFestivalID = "mi"
+        XCTAssertEqual(FestivalClock.zone.identifier, "America/Detroit")
+        XCTAssertEqual(FestivalClock.time("2026-11-12T18:00:00-05:00"), shown(hour: 18, in: "America/Detroit"))
+        store.browsingFestivalID = "ca"
+        XCTAssertEqual(FestivalClock.zone.identifier, "America/Los_Angeles")
+        XCTAssertEqual(FestivalClock.time("2026-11-12T18:00:00-08:00"), shown(hour: 18, in: "America/Los_Angeles"))
+        store.browsingFestivalID = "old"
+        XCTAssertEqual(FestivalClock.zone.secondsFromGMT(), 0)
+    }
+    @MainActor func testLateSetsAndDefaultMeetupUseFestivalLocalDay() throws {
+        defer { FestivalClock.zone = TimeZone(identifier: "UTC")! }
+        let json = #"[{"id":"mi","name":"Michigan","timezone":"America/Detroit"},{"id":"ca","name":"California","timezone":"America/Los_Angeles"}]"#
+        let store = AppStore(repository: MockRepository())
+        store.festivals = try APIClient.decoder().decode([Festival].self, from: Data(json.utf8))
+        store.browsingFestivalID = "mi"
+        // 8 pm on Nov 12 in Detroit is stored as 01:00 UTC on Nov 13; it still belongs to Nov 12.
+        let lateSet = "2026-11-13T01:00:00+00:00"
+        XCTAssertEqual(FestivalClock.dayKey(lateSet), "2026-11-12")
+        store.performances = [Performance(id: "p", festivalId: "mi", artistId: "a", stageId: "s", startTime: lateSet, endTime: "2026-11-13T02:00:00+00:00")]
+        XCTAssertEqual(store.days, ["2026-11-12"])
+        // The default meetup is 8 pm at the festival, not a fixed -05:00.
+        XCTAssertEqual(FestivalClock.at(hour: 20, onDayOf: lateSet), FestivalClock.date("2026-11-12T20:00:00-05:00"))
+        store.browsingFestivalID = "ca"
+        XCTAssertEqual(FestivalClock.at(hour: 20, onDayOf: "2026-11-12T18:00:00-08:00"), FestivalClock.date("2026-11-12T20:00:00-08:00"))
+    }
+    /// How the device's locale writes `hour`:00 on 2026-11-12 at a festival in `zone` (e.g. "6:00 PM" or "18:00").
+    private func shown(hour: Int, in zone: String) -> String {
+        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: zone)!
+        let date = calendar.date(from: DateComponents(year: 2026, month: 11, day: 12, hour: hour))!
+        let formatter = DateFormatter(); formatter.timeZone = calendar.timeZone; formatter.dateStyle = .none; formatter.timeStyle = .short
+        return formatter.string(from: date)
     }
 }

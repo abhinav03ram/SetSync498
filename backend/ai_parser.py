@@ -6,15 +6,10 @@ timestamps from the group's festival. Step 5 adds an LLM parser that returns the
 same drafts, so ground() stays the same.
 """
 import json
-import os
 import re
 from datetime import date, datetime, time
-from zoneinfo import ZoneInfo
 from .schemas import ConstraintCreateRequest
-from .ai_constraints import ConstraintError, validate_constraint
-
-# Stored times are UTC; clock times people type are read in the festival's zone.
-FESTIVAL_TZ = ZoneInfo(os.getenv("SETSYNC_FESTIVAL_TIMEZONE", "UTC"))
+from .ai_constraints import ConstraintError, festival_zone, validate_constraint
 
 DEMO_NOTE = "[Demo parser: keyword matching, not AI]"
 
@@ -63,8 +58,9 @@ def request_day(db, festival, text):
     match = re.search(r"\d{4}-\d{2}-\d{2}", text)
     if match:
         return date.fromisoformat(match.group())
+    zone = festival_zone(festival)
     rows = db.execute("SELECT start_time FROM performances WHERE festival_id=?", (festival["id"],)).fetchall()
-    days = {datetime.fromisoformat(row["start_time"]).astimezone(FESTIVAL_TZ).date() for row in rows}
+    days = {datetime.fromisoformat(row["start_time"]).astimezone(zone).date() for row in rows}
     if len(days) == 1:
         return days.pop()
     return None
@@ -78,6 +74,7 @@ def festival_context(db, festival, text):
         "artists": {row["name"].lower(): row["id"] for row in artist_rows},
         "stages": {row["name"].lower(): row["id"] for row in stage_rows},
         "day": request_day(db, festival, text),
+        "zone": festival_zone(festival),
     }
 
 
@@ -90,11 +87,11 @@ def lookup(names, name, kind):
 
 
 def at(context, clock):
-    """Turn 'HH:MM' on the request's day into a timezone-aware ISO timestamp."""
+    """Turn 'HH:MM' on the request's day, in the festival's zone, into a timezone-aware ISO timestamp."""
     if context["day"] is None:
         raise ConstraintError("Ambiguous day: this festival has sets on several days. Add a date like 2026-11-13.")
     hour, minute = clock.split(":")
-    moment = datetime.combine(context["day"], time(int(hour), int(minute)), tzinfo=FESTIVAL_TZ)
+    moment = datetime.combine(context["day"], time(int(hour), int(minute)), tzinfo=context["zone"])
     return moment.isoformat()
 
 

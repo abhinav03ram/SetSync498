@@ -26,7 +26,7 @@ def as_user(client, db_path):
         db.execute("INSERT INTO users VALUES (?,?,?,?,?)", (EVE, "Eve", "eve@example.com", "x", NOW))
         db.execute("INSERT INTO groups VALUES (?,?,?,?,?)", (OTHER_GROUP, "Other Crew", uid(10), EVE, NOW))
         db.execute("INSERT INTO group_members VALUES (?,?,?)", (OTHER_GROUP, EVE, NOW))
-        db.execute("INSERT INTO festivals VALUES (?,?,?,?,?)", (uid(11), "Other fest", None, None, None))
+        db.execute("INSERT INTO festivals(id,name,location,start_date,end_date) VALUES (?,?,?,?,?)", (uid(11), "Other fest", None, None, None))
         db.execute("INSERT INTO stages VALUES (?,?,?,?)", (uid(25), uid(11), "Elsewhere", None))
         db.execute("INSERT INTO performances VALUES (?,?,?,?,?,?)",
                    (FOREIGN_SET, uid(11), uid(30), uid(25), "2026-11-12T20:00:00+00:00", "2026-11-12T21:00:00+00:00"))

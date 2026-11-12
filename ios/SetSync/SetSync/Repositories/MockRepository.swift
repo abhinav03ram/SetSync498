@@ -238,7 +238,7 @@ enum DemoFixture {
         let performances: [[String: Any]] = performanceInfo.enumerated().map { index, p in ["id": id(40+index), "festival_id": festivalID, "artist_id": id(p.0), "stage_id": id(p.1), "start_time": timestamp(p.2), "end_time": timestamp(p.3), "artist_name": artists[id(p.0)]!, "stage_name": stages[id(p.1)]!] }
         return [
             "users": people.sorted { $0.key < $1.key }.map { ["id": $0.key, "name": $0.value, "email": $0.value.lowercased()+"@example.com", "created_at": now] },
-            "festivals": [["id": festivalID, "name": "Electric Forest", "location": "Rothbury, MI · fictional sample lineup", "start_date": "2026-11-13", "end_date": "2026-11-14"]],
+            "festivals": [["id": festivalID, "name": "Electric Forest", "location": "Rothbury, MI · fictional sample lineup", "start_date": "2026-11-13", "end_date": "2026-11-14", "timezone": "America/Detroit"]],
             "performances": performances,
             "groups": [["id": groupID, "name": "Forest Crew", "festival_id": festivalID, "creator_id": userID, "created_at": now]],
             "members": people.sorted { $0.key < $1.key }.map { ["group_id": groupID, "user_id": $0.key, "joined_at": now, "name": $0.value] },
