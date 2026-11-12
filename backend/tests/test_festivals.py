@@ -169,3 +169,26 @@ def test_recommendations_match_spotify_taste_to_festival_lineup(client, db_path,
 
 def test_feature_routes_require_authentication(client):
     assert client.get("/api/v1/festivals").status_code == 401
+
+
+@pytest.mark.parametrize("personal", [False, True])
+def test_delete_scheduled_performance_returns_conflict(client, db_path, personal):
+    seed(db_path)
+    as_user(client)
+    schedule_id, item_id = uid(900), uid(901)
+    with transaction(db_path) as db:
+        db.execute("INSERT INTO schedules VALUES (?,?,?,?,?,1)",
+                   (schedule_id, uid(50), "Plan", uid(1), "2026-11-12T12:00:00+00:00"))
+        db.execute("INSERT INTO schedule_items VALUES (?,?,?,?,?,?,?)",
+                   (item_id, schedule_id, uid(40), uid(2) if personal else None, "performance",
+                    "2026-11-12T14:00:00+00:00", "2026-11-12T15:00:00+00:00"))
+    response = client.delete(f"/api/v1/performances/{uid(40)}")
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "409"
+    with transaction(db_path) as db:
+        assert db.execute("SELECT 1 FROM performances WHERE id=?", (uid(40),)).fetchone()
+        assert db.execute("SELECT 1 FROM schedule_items WHERE id=?", (item_id,)).fetchone()
+        db.execute("DELETE FROM schedule_items WHERE id=?", (item_id,))
+    assert client.delete(f"/api/v1/performances/{uid(40)}").status_code == 200
+    with transaction(db_path) as db:
+        assert not db.execute("SELECT 1 FROM performances WHERE id=?", (uid(40),)).fetchone()
