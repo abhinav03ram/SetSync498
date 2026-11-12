@@ -13,14 +13,14 @@ struct MeetupForm: View {
                     ForEach(landmarks, id: \.self) { place in Button { location = place } label: { HStack { Text(place); Spacer(); if location == place { Image(systemName: "checkmark") } } } }
                     TextField("Or enter a meeting point", text: $location)
                 }
-                Section("When · Eastern Time") { DatePicker("Meetup time", selection: $date); Text("Choose a time after your sets end, allowing time to walk. Arrival is not tracked.").font(.caption) }
+                Section("When · \(FestivalClock.zoneName)") { DatePicker("Meetup time", selection: $date); Text("Choose a time after your sets end, allowing time to walk. Arrival is not tracked.").font(.caption) }
                 Section("Shared with your group") {
                     ForEach(store.members.filter { $0.userId != store.user?.id }, id: \.userId) { Text(store.person($0.userId)) }
                     Text(existing == nil ? "Everyone in the group can respond. Your performance attendance stays unchanged." : "The current meetup stays in place. Any rejection keeps it unchanged; everyone must accept to apply your change.").font(.caption)
                 }
                 Section { PrimaryButton(title: "Review meetup", enabled: store.writable && location.nonempty != nil) { review = true } }
             }.environment(\.timeZone, FestivalClock.zone)
-                .onAppear { location = existing?.location ?? ""; date = existing.flatMap { FestivalClock.date($0.meetupTime) } ?? store.performances.first.flatMap { FestivalClock.date(String($0.startTime.prefix(10)) + "T20:00:00-05:00") } ?? Date() }
+                .onAppear { location = existing?.location ?? ""; date = existing.flatMap { FestivalClock.date($0.meetupTime) } ?? store.performances.first.flatMap { FestivalClock.at(hour: 20, onDayOf: $0.startTime) } ?? Date() }
                 .navigationDestination(isPresented: $review) { MeetupReviewView(existing: existing, location: location, date: date) }
         }
     }

@@ -6,10 +6,10 @@ import Network
 final class AppStore {
     let repository: any SetSyncRepository
     var user: User?
-    var festivals: [Festival] = []
-    var groups: [Group] = []
-    var selectedGroupID: String?
-    var browsingFestivalID: String?
+    var festivals: [Festival] = [] { didSet { syncFestivalClock() } }
+    var groups: [Group] = [] { didSet { syncFestivalClock() } }
+    var selectedGroupID: String? { didSet { syncFestivalClock() } }
+    var browsingFestivalID: String? { didSet { syncFestivalClock() } }
     var performances: [Performance] = []
     var members: [GroupMember] = []
     var preferences: [ArtistPreference] = []
@@ -47,11 +47,13 @@ final class AppStore {
     var isDemo: Bool { repository.isDemo }
     var group: Group? { groups.first { $0.id == selectedGroupID } }
     var festival: Festival? { festivals.first { $0.id == (group?.festivalId ?? browsingFestivalID) } }
+    /// Show times in the zone of the festival being viewed, so "6 pm" at the festival reads as 6 pm.
+    private func syncFestivalClock() { FestivalClock.zone = FestivalClock.zone(for: festival) }
     var isOrganizer: Bool { group?.creatorId == user?.id }
     var activeSchedule: Schedule? { schedules.first(where: \.isActive) }
     var groupItems: [ScheduleItem] { activeSchedule?.items ?? [] }
     var visibleItems: [ScheduleItem] { (scope == .mine ? personalItems : groupItems).sorted { FestivalClock.before($0.startTime, $1.startTime) } }
-    var days: [String] { Array(Set(performances.map { String($0.startTime.prefix(10)) })).sorted() }
+    var days: [String] { Array(Set(performances.map { FestivalClock.dayKey($0.startTime) })).sorted() }
     var hasSavedCopy: Bool { FileManager.default.fileExists(atPath: cacheURL.path) }
     var writable: Bool { !offline && !busy }
     var myPreferences: [ArtistPreference] { preferences.filter { $0.userId == user?.id } }

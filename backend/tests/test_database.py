@@ -1,6 +1,6 @@
 import sqlite3
 import pytest
-from backend.database import transaction
+from backend.database import initialize, transaction
 from backend.seed import seed
 
 def test_schema(db_path):
@@ -28,3 +28,18 @@ def test_seed(db_path):
         assert [tuple(r) for r in before] == [tuple(r) for r in db.execute("SELECT * FROM users")]
         assert db.execute("SELECT count(*) FROM performances").fetchone()[0] == 7
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+def test_old_database_gains_festival_timezone(tmp_path):
+    path = tmp_path / "old.db"
+    with transaction(path) as db:
+        db.execute("CREATE TABLE festivals (id TEXT PRIMARY KEY, name TEXT NOT NULL, location TEXT, start_date TEXT, end_date TEXT)")
+        db.execute("INSERT INTO festivals VALUES ('f','Old Fest',NULL,NULL,NULL)")
+    initialize(path)
+    initialize(path)  # running again must not fail
+    with transaction(path) as db:
+        assert db.execute("SELECT timezone FROM festivals WHERE id='f'").fetchone()[0] == "UTC"
+
+def test_seed_sets_demo_festival_timezone(db_path):
+    seed(db_path)
+    with transaction(db_path) as db:
+        assert db.execute("SELECT timezone FROM festivals").fetchone()[0] == "America/Detroit"

@@ -2,15 +2,14 @@
 import json
 from datetime import datetime
 from itertools import combinations
-from .ai_parser import FESTIVAL_TZ
 
 
-def clock(moment):
-    return moment.astimezone(FESTIVAL_TZ).strftime("%H:%M")
+def clock(moment, zone):
+    return moment.astimezone(zone).strftime("%H:%M")
 
 
-def label(performance):
-    return f"{performance['artist']} ({performance['stage']}, {clock(performance['start'])}-{clock(performance['end'])})"
+def label(performance, zone):
+    return f"{performance['artist']} ({performance['stage']}, {clock(performance['start'], zone)}-{clock(performance['end'], zone)})"
 
 
 def overlap_minutes(a, b):
@@ -44,14 +43,17 @@ def saved_breaks(db, group_id):
     return breaks
 
 
-def explain_conflicts(db, group_id, performances):
-    """One sentence per real problem: overlaps, missed must-sees, stage changes, breaks."""
+def explain_conflicts(db, group_id, performances, zone):
+    """One sentence per real problem: overlaps, missed must-sees, stage changes, breaks.
+
+    Clock times in the sentences are shown in `zone`, the festival's timezone.
+    """
     lines = []
     for a, b in combinations(performances, 2):
         minutes = overlap_minutes(a, b)
         if minutes <= 0:
             continue
-        lines.append(f"{label(a)} and {label(b)} overlap by {minutes} min.")
+        lines.append(f"{label(a, zone)} and {label(b, zone)} overlap by {minutes} min.")
         # Whichever set the group picks, fans of the other one miss a must-see.
         for kept, dropped in ((a, b), (b, a)):
             fans = must_see_fans(db, group_id, dropped["id"])
@@ -64,7 +66,7 @@ def explain_conflicts(db, group_id, performances):
     for brk in saved_breaks(db, group_id):
         for performance in performances:
             if overlap_minutes(performance, brk) > 0:
-                lines.append(f"{label(performance)} falls in {brk['who']}'s {brk['label']} window ({clock(brk['start'])}-{clock(brk['end'])}, needs {brk['minutes']} min).")
+                lines.append(f"{label(performance, zone)} falls in {brk['who']}'s {brk['label']} window ({clock(brk['start'], zone)}-{clock(brk['end'], zone)}, needs {brk['minutes']} min).")
     if not lines:
         return "No conflicts found: these performances don't overlap and don't affect any must-see or saved break."
     return "\n".join(lines)

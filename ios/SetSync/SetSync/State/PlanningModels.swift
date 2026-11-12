@@ -40,7 +40,13 @@ struct TimingIssue: Identifiable {
 }
 enum FestivalClock {
     static func before(_ lhs: String, _ rhs: String) -> Bool { (date(lhs) ?? .distantPast) < (date(rhs) ?? .distantPast) }
-    static let zone = TimeZone(identifier: "America/Detroit")!
+    /// Timezone of the festival being viewed; every time in the app is shown in it.
+    /// AppStore updates it whenever the selected festival changes (only ever on the main actor).
+    nonisolated(unsafe) static var zone = TimeZone(identifier: "UTC")!
+    /// The festival's zone, or UTC (the backend's default) when it has none or an unknown one.
+    static func zone(for festival: Festival?) -> TimeZone {
+        festival?.timezone.flatMap(TimeZone.init(identifier:)) ?? TimeZone(identifier: "UTC")!
+    }
     static func date(_ value: String) -> Date? {
         let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f.date(from: value) ?? ISO8601DateFormatter().date(from: value)
@@ -57,6 +63,21 @@ enum FestivalClock {
         return formatter.string(from: date)
     }
     static func range(_ start: String, _ end: String) -> String { "\(time(start)) – \(time(end))" }
+    /// The festival-local calendar day of a timestamp as "yyyy-MM-dd". A set at 20:00 in Detroit is
+    /// stored as 01:00 UTC the next day, so the date in the string itself can be the wrong day.
+    static func dayKey(_ value: String) -> String {
+        guard let date = date(value) else { return String(value.prefix(10)) }
+        let formatter = DateFormatter(); formatter.timeZone = zone; formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+    /// `hour`:00 festival-local time on the festival-local day of `value`.
+    static func at(hour: Int, onDayOf value: String) -> Date? {
+        guard let date = date(value) else { return nil }
+        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = zone
+        return calendar.date(bySettingHour: hour, minute: 0, second: 0, of: date)
+    }
+    /// The zone's everyday name, e.g. "Eastern Time" or "Pacific Time".
+    static var zoneName: String { zone.localizedName(for: .generic, locale: .current) ?? zone.identifier }
 }
 extension String {
     var shortID: String { String(suffix(6)) }

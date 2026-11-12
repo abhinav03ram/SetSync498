@@ -15,6 +15,13 @@ def connect(path=None):
 def initialize(path=None):
     with transaction(path) as db:
         db.executescript(Path(__file__).with_name("schema.sql").read_text())
+        migrate(db)
+
+def migrate(db):
+    """Add columns introduced after a database file was first created."""
+    festival_columns = {row["name"] for row in db.execute("PRAGMA table_info(festivals)")}
+    if "timezone" not in festival_columns:
+        db.execute("ALTER TABLE festivals ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'")
 
 @contextmanager
 def transaction(path=None):

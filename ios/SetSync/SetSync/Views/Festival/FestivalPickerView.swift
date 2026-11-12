@@ -28,18 +28,21 @@ struct FestivalCreateView: View {
     @State private var location = ""
     @State private var start = Date()
     @State private var end = Date()
-    private func dateOnly(_ date: Date) -> String { let f = DateFormatter(); f.timeZone = FestivalClock.zone; f.dateFormat = "yyyy-MM-dd"; return f.string(from: date) }
+    @State private var timezone = TimeZone.current.identifier
+    private var zone: TimeZone { TimeZone(identifier: timezone) ?? .current }
+    private func dateOnly(_ date: Date) -> String { let f = DateFormatter(); f.timeZone = zone; f.dateFormat = "yyyy-MM-dd"; return f.string(from: date) }
     var body: some View {
         SheetShell(title: "Add festival") {
             Form {
                 Section("Festival") { TextField("Festival name", text: $name); TextField("Location", text: $location) }
                 Section("Dates") { DatePicker("Starts", selection: $start, displayedComponents: .date); DatePicker("Ends", selection: $end, in: start..., displayedComponents: .date) }
+                Section { Picker("Time zone", selection: $timezone) { ForEach(TimeZone.knownTimeZoneIdentifiers, id: \.self) { Text($0.replacingOccurrences(of: "_", with: " ")).tag($0) } }.pickerStyle(.navigationLink) } footer: { Text("Where the festival takes place. Times like \"6 pm\" are read in this zone.") }
                 Section { PrimaryButton(title: "Save festival", enabled: store.writable && name.nonempty != nil && end >= start) {
                     Task {
-                        if await store.perform({ let festival: Festival = try await store.repository.execute(try .write("festivals", FestivalCreateRequest(name: name.trimmingCharacters(in: .whitespacesAndNewlines), location: location.nonempty, startDate: dateOnly(start), endDate: dateOnly(end)))); store.festivals.append(festival); selection = festival.id }) { dismiss() }
+                        if await store.perform({ let festival: Festival = try await store.repository.execute(try .write("festivals", FestivalCreateRequest(name: name.trimmingCharacters(in: .whitespacesAndNewlines), location: location.nonempty, startDate: dateOnly(start), endDate: dateOnly(end), timezone: timezone))); store.festivals.append(festival); selection = festival.id }) { dismiss() }
                     }
                 } }
-            }.environment(\.timeZone, FestivalClock.zone)
+            }.environment(\.timeZone, zone)
         }
     }
 }

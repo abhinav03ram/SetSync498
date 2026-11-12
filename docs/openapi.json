@@ -3045,6 +3045,11 @@
               }
             ],
             "title": "End Date"
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone",
+            "default": "UTC"
           }
         },
         "additionalProperties": false,
@@ -3095,6 +3100,11 @@
               }
             ],
             "title": "End Date"
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone",
+            "default": "UTC"
           }
         },
         "additionalProperties": false,

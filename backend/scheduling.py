@@ -24,6 +24,7 @@ from .scheduling_engine import (  # noqa: F401  (re-exported for Agent 5)
     ITEM_TYPES,
     clock,
     detect_conflicts,
+    festival_zone,
     generate_options,
     generate_schedule_options,
     iso,
@@ -229,6 +230,7 @@ def replace_personal_schedule(group_id: UUID, body: PersonalScheduleRequest, use
     if schedule is None:
         raise HTTPException(404, "This group has no active schedule yet")
     me = str(user["id"])
+    zone = festival_zone(db.execute("SELECT timezone FROM festivals WHERE id=?", (group["festival_id"],)).fetchone()["timezone"])
     seen, rows, checks = set(), [], []
     for item in body.items:
         item_id = str(item.id)
@@ -247,7 +249,7 @@ def replace_personal_schedule(group_id: UUID, body: PersonalScheduleRequest, use
         existing = db.execute("SELECT schedule_id, user_id FROM schedule_items WHERE id=?", (item_id,)).fetchone()
         if existing is not None and (existing["schedule_id"] != schedule["id"] or existing["user_id"] != me):
             raise HTTPException(422, f"Item id {item_id} belongs to the group plan or another member; use a new id")
-        label = f"{item.item_type} {clock(start)}-{clock(end)}"
+        label = f"{item.item_type} {clock(start, zone)}-{clock(end, zone)}"
         if item.item_type == "performance":
             if item.performance_id is None:
                 raise HTTPException(422, f"Performance item {item_id} needs a performance_id")
@@ -258,7 +260,7 @@ def replace_personal_schedule(group_id: UUID, body: PersonalScheduleRequest, use
                 raise HTTPException(422, f"Performance {item.performance_id} is not part of this group's festival")
             if start < parse_time(performance["start_time"]) or end > parse_time(performance["end_time"]):
                 raise HTTPException(422, f"Item {item_id} must fall within the {performance['name']} set")
-            label = f"{performance['name']} {clock(start)}-{clock(end)}"
+            label = f"{performance['name']} {clock(start, zone)}-{clock(end, zone)}"
         elif item.performance_id is not None:
             raise HTTPException(422, "Only performance items can reference a performance")
         rows.append((item_id, schedule["id"], str(item.performance_id) if item.performance_id else None, me, item.item_type, iso(start), iso(end)))

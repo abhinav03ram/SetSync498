@@ -10,7 +10,7 @@ struct FestivalDataView: View {
             if !store.days.isEmpty {
                 Picker("Day", selection: $day) { Text("All days").tag(""); ForEach(store.days, id: \.self) { Text($0).tag($0) } }.pickerStyle(.menu)
             }
-            ForEach(store.performances.filter { day.isEmpty || $0.startTime.hasPrefix(day) }.sorted { FestivalClock.before($0.startTime, $1.startTime) }) { p in
+            ForEach(store.performances.filter { day.isEmpty || FestivalClock.dayKey($0.startTime) == day }.sorted { FestivalClock.before($0.startTime, $1.startTime) }) { p in
                 NavigationLink { PerformanceDetailView(performance: p, management: true) } label: { Card { ActionRow(title: store.artist(p.artistId), subtitle: "\(store.stage(p.stageId))\n\(FestivalClock.day(p.startTime)) · \(FestivalClock.range(p.startTime, p.endTime))") } }.buttonStyle(.plain)
             }
             if store.isOrganizer { PrimaryButton(title: "Add performance", symbol: "plus", enabled: store.writable) { add = true } }
@@ -39,7 +39,7 @@ struct PerformanceForm: View {
                         Text("Use existing festival artist and stage IDs. The API currently provides IDs instead of a searchable artist/stage directory.").font(.caption)
                     }
                 }
-                Section("Published time · Eastern Time") {
+                Section("Published time · \(FestivalClock.zoneName)") {
                     DatePicker("Start", selection: $start)
                     DatePicker("End", selection: $end)
                     if end <= start { Text("End time must be after start time.").foregroundStyle(.red) }

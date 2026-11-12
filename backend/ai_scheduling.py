@@ -6,6 +6,7 @@ Integration contract (Agent 4 exports this from backend/scheduling.py):
 
 `data` is what load_scheduling_input() returns, plus constraints typed in the request:
     group_id         str
+    timezone         IANA zone of the festival, e.g. "America/Detroit"
     members          [user_id, ...]
     performances     [{id, artist_id, artist_name, stage_id, stage_name, start_time, end_time}]
     preferences      [{user_id, artist_id, priority}]        priority: must_see | interested | skip
@@ -41,8 +42,10 @@ def load_scheduling_input(db, group):
         {"user_id": row["user_id"], "type": row["type"], "parameters": json.loads(row["parameters_json"])}
         for row in db.execute("SELECT user_id, type, parameters_json FROM scheduling_constraints WHERE group_id=?", (group_id,))
     ]
+    timezone = db.execute("SELECT timezone FROM festivals WHERE id=?", (group["festival_id"],)).fetchone()
     return {
         "group_id": group_id,
+        "timezone": timezone["timezone"] if timezone else "UTC",
         "members": members,
         "performances": performances,
         "preferences": preferences,

@@ -2,10 +2,16 @@
 from uuid import UUID
 from pydantic import AwareDatetime, Field, ValidationError, model_validator
 from .models import Model
+from . import scheduling_engine
 
 
 class ConstraintError(ValueError):
     pass
+
+
+def festival_zone(festival):
+    """The zone the festival takes place in; clock times people type are read in it."""
+    return scheduling_engine.festival_zone(festival["timezone"])
 
 
 class ArtistParams(Model):
@@ -105,8 +111,9 @@ def check_against_festival(db, festival, params):
             raise ConstraintError("That stage is not part of this group's festival")
     if festival["start_date"] is None or festival["end_date"] is None:
         return
+    zone = festival_zone(festival)
     for moment in times_in(params):
-        day = moment.date().isoformat()
+        day = moment.astimezone(zone).date().isoformat()
         if day < festival["start_date"] or day > festival["end_date"]:
             raise ConstraintError(f"{moment.isoformat()} is outside the festival dates ({festival['start_date']} to {festival['end_date']})")
 
