@@ -142,8 +142,14 @@ def _festival(db, festival_id):
     return row
 
 
+# Every performance response carries the artist and stage names so clients
+# never have to show raw artist_id/stage_id values to people.
+PERFORMANCE_SELECT = """SELECT p.*, a.name AS artist_name, s.name AS stage_name FROM performances p
+    LEFT JOIN artists a ON a.id=p.artist_id LEFT JOIN stages s ON s.id=p.stage_id"""
+
+
 def _performance(db, performance_id):
-    row = db.execute("SELECT * FROM performances WHERE id=?", (str(performance_id),)).fetchone()
+    row = db.execute(PERFORMANCE_SELECT + " WHERE p.id=?", (str(performance_id),)).fetchone()
     if row is None:
         raise HTTPException(404, "Performance not found")
     return row
@@ -180,7 +186,7 @@ def get_festival(festival_id: UUID, user=Depends(current_user), db=Depends(get_d
 @router.get("/festivals/{festival_id}/performances", response_model=list[Performance])
 def list_performances(festival_id: UUID, user=Depends(current_user), db=Depends(get_db)):
     _festival(db, festival_id)
-    return [_row(Performance, r) for r in db.execute("SELECT * FROM performances WHERE festival_id=? ORDER BY start_time", (str(festival_id),))]
+    return [_row(Performance, r) for r in db.execute(PERFORMANCE_SELECT + " WHERE p.festival_id=? ORDER BY p.start_time", (str(festival_id),))]
 
 
 @router.post("/festivals/{festival_id}/performances", response_model=Performance)
@@ -189,13 +195,13 @@ def create_performance(festival_id: UUID, body: PerformanceCreateRequest, user=D
     _validate_performance(db, festival_id, body.artist_id, body.stage_id, body.start_time, body.end_time)
     ident = str(uuid4())
     db.execute("INSERT INTO performances VALUES (?,?,?,?,?,?)", (ident, str(festival_id), str(body.artist_id), str(body.stage_id), body.start_time.isoformat(), body.end_time.isoformat()))
-    return _row(Performance, db.execute("SELECT * FROM performances WHERE id=?", (ident,)).fetchone())
+    return _row(Performance, _performance(db, ident))
 
 
 @router.get("/performances/search", response_model=list[Performance])
 def search_performances(q: str = Query(min_length=1), festival_id: UUID | None = None, user=Depends(current_user), db=Depends(get_db)):
     term = f"%{q.casefold()}%"
-    sql = """SELECT p.* FROM performances p JOIN artists a ON a.id=p.artist_id
+    sql = """SELECT p.*, a.name AS artist_name, s.name AS stage_name FROM performances p JOIN artists a ON a.id=p.artist_id
              JOIN stages s ON s.id=p.stage_id JOIN festivals f ON f.id=p.festival_id
              WHERE (lower(a.name) LIKE ? OR lower(s.name) LIKE ? OR lower(coalesce(s.location,'')) LIKE ?
              OR lower(coalesce(f.location,'')) LIKE ? OR lower(p.start_time) LIKE ? OR lower(coalesce(f.start_date,'')) LIKE ?)"""

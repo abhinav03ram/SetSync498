@@ -52,11 +52,18 @@ def test_performance_create_edit_delete_and_search(client, db_path):
     created = client.post(f"/api/v1/festivals/{festival}/performances", json={"artist_id": artist, "stage_id": stage, "start_time": "2026-11-13T18:00:00Z", "end_time": "2026-11-13T19:00:00Z"})
     assert created.status_code == 200
     performance = created.json()
+    with transaction(db_path) as db:
+        artist_name = db.execute("SELECT name FROM artists WHERE id=?", (artist,)).fetchone()[0]
+        stage_name = db.execute("SELECT name FROM stages WHERE id=?", (stage,)).fetchone()[0]
+    assert (performance["artist_name"], performance["stage_name"]) == (artist_name, stage_name)
     results = client.get("/api/v1/performances/search?q=nOvA").json()
     assert len(results) >= 2
-    assert all(result["artist_id"] == artist for result in results)
+    assert all(result["artist_id"] == artist and result["artist_name"] == artist_name for result in results)
+    listed = client.get(f"/api/v1/festivals/{festival}/performances").json()
+    assert listed and all(item["artist_name"] and item["stage_name"] for item in listed)
     edited = client.patch(f"/api/v1/performances/{performance['id']}", json={"end_time": "2026-11-13T20:00:00Z"})
     assert edited.status_code == 200 and edited.json()["end_time"].startswith("2026-11-13T20:00:00")
+    assert edited.json()["stage_name"] == stage_name
     with transaction(db_path) as db:
         assert db.execute("SELECT end_time FROM performances WHERE id=?", (performance["id"],)).fetchone()[0].startswith("2026-11-13T20:00:00")
     assert client.delete(f"/api/v1/performances/{performance['id']}").status_code == 200

@@ -23,6 +23,21 @@ def public_user(row):
     return {key: row[key] for key in ("id", "name", "email", "created_at")}
 
 
+# Invitations are returned with the group, inviter, and invitee names joined in.
+# The invitee is not a member yet, so it has no other way to learn those names.
+INVITATION_SELECT = """SELECT i.*, g.name AS group_name, inviter.name AS invited_by_name, invitee.name AS invited_user_name
+    FROM invitations i
+    LEFT JOIN groups g ON g.id=i.group_id
+    LEFT JOIN users inviter ON inviter.id=i.invited_by
+    LEFT JOIN users invitee ON invitee.id=i.invited_user_id"""
+
+
+def invitation_with_names(db, invitation_id):
+    """Return one invitation row as a dict with display names, or None if missing."""
+    row = db.execute(INVITATION_SELECT + " WHERE i.id=?", (str(invitation_id),)).fetchone()
+    return dict(row) if row else None
+
+
 @router.post("/auth/register", response_model=AuthResponse)
 def register(body: RegistrationRequest, db=Depends(get_db)):
     name, email = body.name.strip(), body.email.strip().lower()
@@ -74,7 +89,10 @@ def get_group(group_id: UUID, user=Depends(require_member), db=Depends(get_db)):
 
 @router.get("/groups/{group_id}/members", response_model=list[GroupMember])
 def members(group_id: UUID, user=Depends(require_member), db=Depends(get_db)):
-    return [dict(row) for row in db.execute("SELECT * FROM group_members WHERE group_id=? ORDER BY joined_at,user_id", (str(group_id),))]
+    # Join users so each member carries a display name and email, not just an ID.
+    rows = db.execute("""SELECT m.*, u.name, u.email FROM group_members m LEFT JOIN users u ON u.id=m.user_id
+                         WHERE m.group_id=? ORDER BY m.joined_at,m.user_id""", (str(group_id),))
+    return [dict(row) for row in rows]
 
 
 @router.delete("/groups/{group_id}/members/{user_id}", response_model=None)
@@ -99,12 +117,12 @@ def invite(group_id: UUID, body: InvitationCreateRequest, user=Depends(require_c
         raise HTTPException(409, "Invitation already pending")
     invitation = dict(id=str(uuid4()), group_id=group, invited_user_id=target, invited_by=user["id"], status="pending", created_at=now())
     db.execute("INSERT INTO invitations VALUES (?,?,?,?,?,?)", tuple(invitation.values()))
-    return invitation
+    return invitation_with_names(db, invitation["id"])
 
 
 @router.get("/invitations", response_model=list[Invitation])
 def invitations(user=Depends(current_user), db=Depends(get_db)):
-    return [dict(row) for row in db.execute("SELECT * FROM invitations WHERE invited_user_id=? ORDER BY created_at,id", (user["id"],))]
+    return [dict(row) for row in db.execute(INVITATION_SELECT + " WHERE i.invited_user_id=? ORDER BY i.created_at,i.id", (user["id"],))]
 
 
 def respond(invitation_id, status, user, db):
@@ -121,7 +139,7 @@ def respond(invitation_id, status, user, db):
             raise HTTPException(409, "User is already a member")
         db.execute("INSERT INTO group_members VALUES (?,?,?)", (row["group_id"], user["id"], now()))
     db.execute("UPDATE invitations SET status=? WHERE id=?", (status, str(invitation_id)))
-    return dict(row) | {"status": status}
+    return invitation_with_names(db, invitation_id)
 
 
 @router.post("/invitations/{invitation_id}/accept", response_model=Invitation)

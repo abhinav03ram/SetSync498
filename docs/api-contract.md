@@ -136,6 +136,8 @@ Fields marked optional may be omitted; nullable fields accept null.
 - `group_id` (required): `{"type":"string","format":"uuid","title":"Group Id"}`
 - `user_id` (required): `{"type":"string","format":"uuid","title":"User Id"}`
 - `joined_at` (required): `{"type":"string","format":"date-time","title":"Joined At"}`
+- `name` (optional): `{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Name"}`
+- `email` (optional): `{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Email"}`
 
 ### HTTPValidationError
 
@@ -149,6 +151,9 @@ Fields marked optional may be omitted; nullable fields accept null.
 - `invited_by` (required): `{"type":"string","format":"uuid","title":"Invited By"}`
 - `status` (required): `{"type":"string","title":"Status"}`
 - `created_at` (required): `{"type":"string","format":"date-time","title":"Created At"}`
+- `group_name` (optional): `{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Group Name"}`
+- `invited_by_name` (optional): `{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Invited By Name"}`
+- `invited_user_name` (optional): `{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Invited User Name"}`
 
 ### InvitationCreateRequest
 
@@ -206,6 +211,8 @@ Fields marked optional may be omitted; nullable fields accept null.
 - `stage_id` (required): `{"type":"string","format":"uuid","title":"Stage Id"}`
 - `start_time` (required): `{"type":"string","format":"date-time","title":"Start Time"}`
 - `end_time` (required): `{"type":"string","format":"date-time","title":"End Time"}`
+- `artist_name` (optional): `{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Artist Name"}`
+- `stage_name` (optional): `{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Stage Name"}`
 
 ### PerformanceCreateRequest
 
