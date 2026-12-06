@@ -3398,16 +3398,15 @@
       },
       "InvitationCreateRequest": {
         "properties": {
-          "invited_user_id": {
+          "email": {
             "type": "string",
-            "format": "uuid",
-            "title": "Invited User Id"
+            "title": "Email"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "invited_user_id"
+          "email"
         ],
         "title": "InvitationCreateRequest"
       },

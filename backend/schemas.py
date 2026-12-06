@@ -17,7 +17,9 @@ class GroupCreateRequest(Model):
     name: str
     festival_id: UUID
 class InvitationCreateRequest(Model):
-    invited_user_id: UUID
+    # Organizers invite friends by the email they registered with, not by an
+    # internal user ID nobody knows. Matched case-insensitively.
+    email: str
 class FestivalCreateRequest(Model):
     name: str
     location: str | None = None

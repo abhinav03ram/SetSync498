@@ -157,7 +157,7 @@ Fields marked optional may be omitted; nullable fields accept null.
 
 ### InvitationCreateRequest
 
-- `invited_user_id` (required): `{"type":"string","format":"uuid","title":"Invited User Id"}`
+- `email` (required): `{"type":"string","title":"Email"}`
 
 ### LoginRequest
 

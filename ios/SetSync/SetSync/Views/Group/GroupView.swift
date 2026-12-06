@@ -21,7 +21,10 @@ struct GroupView: View {
                 HStack {
                     Eyebrow("Members · \(store.members.count)")
                     Spacer()
-                    Button { if let id = store.selectedGroupID { memberDraft = MemberChangesDraft(groupID: id) } } label: { Label("Edit", systemImage: "pencil") }.font(.subheadline.weight(.medium)).disabled(!store.writable)
+                    // Only the organizer can invite or remove members (the server enforces this too).
+                    if store.isOrganizer {
+                        Button { if let id = store.selectedGroupID { memberDraft = MemberChangesDraft(groupID: id) } } label: { Label("Edit", systemImage: "pencil") }.font(.subheadline.weight(.medium)).disabled(!store.writable)
+                    }
                 }
                 Card {
                     ForEach(store.members, id: \.userId) { member in
@@ -88,10 +91,18 @@ struct MemberEditorView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let draft: MemberChangesDraft
-    @State private var userID = ""
+    @State private var email = ""
     private var existingIDs: Set<String> { Set(store.members.map(\.userId)).union(store.sentInvitations.filter { $0.status == "pending" }.map(\.invitedUserId)) }
-    private var contacts: [String] { DemoFixture.people.keys.filter { !existingIDs.contains($0) && $0 != store.user?.id }.sorted() }
-    private var typedID: String? { userID.nonempty.flatMap { UUID(uuidString: $0)?.uuidString.lowercased() } }
+    /// Emails of current members, so the organizer can't queue an invite for someone already in the group.
+    private var memberEmails: Set<String> { Set(store.members.compactMap { $0.email?.lowercased() }) }
+    /// Demo-only one-tap contacts, keyed by their demo email so they share the email invite path.
+    private var contacts: [String] { DemoFixture.people.keys.filter { !existingIDs.contains($0) && $0 != store.user?.id }.sorted().compactMap(DemoFixture.email) }
+    /// The typed email, trimmed and lowercased, or nil while it doesn't look like an address.
+    /// The server decides whether an account actually uses it.
+    private var typedEmail: String? {
+        let value = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return value.wholeMatch(of: /[^\s@]+@[^\s@]+\.[^\s@]+/) == nil ? nil : value
+    }
     var body: some View {
         SheetShell(title: "Edit members") {
             Form {
@@ -111,38 +122,47 @@ struct MemberEditorView: View {
                         }.listRowBackground(removing ? Color.red.opacity(0.10) : Color(uiColor: .secondarySystemGroupedBackground))
                     }
                 }
-                if store.isDemo {
+                if store.isDemo && store.isOrganizer {
                     Section("Invite contacts") {
-                        ForEach(contacts, id: \.self) { id in invitationRow(id) }
+                        ForEach(contacts, id: \.self) { contact in invitationRow(contact) }
                         if contacts.isEmpty { Text("All demo contacts are already members or invited.").font(.caption).foregroundStyle(.secondary) }
                     }
                 }
-                Section("Invite by SetSync user ID") {
+                if store.isOrganizer { Section {
                     HStack {
-                        TextField("Friend’s user ID", text: $userID).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        Button("Add") { if let id = typedID { draft.invitationIDs.insert(id); userID = "" } }.disabled(typedID == nil || existingIDs.contains(typedID ?? "") || draft.invitationIDs.contains(typedID ?? ""))
+                        // An explicit grey prompt, so the empty field doesn't look already filled in.
+                        TextField("Friend’s email", text: $email, prompt: Text("friend@example.com").foregroundStyle(.secondary)).keyboardType(.emailAddress).textContentType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        Button("Add") { if let value = typedEmail { draft.invitationEmails.insert(value); email = "" } }.disabled(typedEmail == nil || memberEmails.contains(typedEmail ?? "") || draft.invitationEmails.contains(typedEmail ?? ""))
+                            // Borderless keeps the tap target on the button only; by default a Form
+                            // row with a button tints and triggers the whole row, field included.
+                            .buttonStyle(.borderless)
                     }
-                    ForEach(draft.invitationIDs.filter { !store.isDemo || !contacts.contains($0) }.sorted(), id: \.self) { id in invitationRow(id) }
-                }
+                    ForEach(draft.invitationEmails.filter { !store.isDemo || !contacts.contains($0) }.sorted(), id: \.self) { address in invitationRow(address) }
+                } header: { Text("Invite by email") } footer: { Text("Use the email your friend signed up with. They’ll see the invitation next time they open SetSync.") } }
             }.disabled(!store.writable)
                 .safeAreaInset(edge: .bottom) {
                     VStack(spacing: 6) {
                         PrimaryButton(title: "Confirm changes", enabled: store.writable && draft.hasChanges) { Task { if await store.perform({ try await draft.confirm(store: store) }) { dismiss() } } }
-                        Text("Invite \(draft.invitationIDs.count) · Remove \(draft.removalIDs.count)").font(.caption).foregroundStyle(.secondary)
+                        Text("Invite \(draft.invitationEmails.count) · Remove \(draft.removalIDs.count)").font(.caption).foregroundStyle(.secondary)
                     }.padding(16).background(.regularMaterial)
                 }
         }.interactiveDismissDisabled(store.busy)
     }
-    private func invitationRow(_ id: String) -> some View {
-        let selected = draft.invitationIDs.contains(id)
-        return Button { if selected { draft.invitationIDs.remove(id) } else { draft.invitationIDs.insert(id) } } label: {
+    /// Demo contacts show their name; typed invites show the email, since the
+    /// app can't know whose account it is until the server accepts the invite.
+    private func inviteeLabel(_ address: String) -> String {
+        DemoFixture.people.first { DemoFixture.email($0.key) == address }?.value ?? address
+    }
+    private func invitationRow(_ address: String) -> some View {
+        let selected = draft.invitationEmails.contains(address)
+        return Button { if selected { draft.invitationEmails.remove(address) } else { draft.invitationEmails.insert(address) } } label: {
             HStack {
                 Image(systemName: selected ? "checkmark.square.fill" : "square").font(.title3).foregroundStyle(selected ? Color.green : .secondary)
-                Text(store.person(id)).foregroundStyle(.primary)
+                Text(inviteeLabel(address)).foregroundStyle(.primary)
                 Spacer()
                 if selected { Text("Will be invited").font(.caption).foregroundStyle(.green) }
             }.frame(minHeight: 36)
-        }.accessibilityLabel("Invite " + store.person(id)).accessibilityValue(selected ? "Selected" : "Not selected")
+        }.accessibilityLabel("Invite " + inviteeLabel(address)).accessibilityValue(selected ? "Selected" : "Not selected")
     }
 }
 struct AccountView: View {
@@ -151,7 +171,7 @@ struct AccountView: View {
     var body: some View {
         SheetShell(title: "Your account") {
             Form {
-                Section { Text(store.user?.name ?? "").font(.headline); Text(store.user?.email ?? ""); Text(store.user?.id ?? "").font(.caption).textSelection(.enabled) }
+                Section { Text(store.user?.name ?? "").font(.headline); Text(store.user?.email ?? "").textSelection(.enabled) }
                 Section("On this phone") {
                     if let date = store.savedAt { Text("Saved \(date.formatted(date: .abbreviated, time: .shortened))") }
                     Button("Save lineup and plan offline") { do { try store.saveOffline() } catch { store.errorMessage = error.localizedDescription } }.disabled(store.offline || store.busy)

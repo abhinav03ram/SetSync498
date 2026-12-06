@@ -120,6 +120,7 @@ struct Meetup: Codable, Identifiable, Sendable {
 
 struct GroupMember: Codable, Sendable {
     var name: String? = nil
+    var email: String? = nil
     let groupId: String
     let userId: String
     let joinedAt: String
@@ -171,8 +172,9 @@ struct GroupCreateRequest: Codable, Sendable {
     let festivalId: String
 }
 
+/// Invites a friend by the email they signed up with; the server finds the account.
 struct InvitationCreateRequest: Codable, Sendable {
-    let invitedUserId: String
+    let email: String
 }
 
 struct LoginRequest: Codable, Sendable {
