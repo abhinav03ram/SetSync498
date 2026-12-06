@@ -89,6 +89,8 @@ def test_invitation_accept_and_remove(client, setup):
     assert invitation.status_code == 200, invitation.text
     invitation = invitation.json()
     assert invitation["status"] == "pending"
+    # The invitee is not a member yet, so names must come with the invitation.
+    assert (invitation["group_name"], invitation["invited_by_name"], invitation["invited_user_name"]) == ("Friends", "Owner", "Guest")
     assert client.post(path + "/invitations", headers=auth, json=body).status_code == 409
     assert client.get(BASE + "/invitations", headers=auth).json() == []
     assert client.get(BASE + "/invitations", headers=guest_auth).json() == [invitation]
@@ -99,6 +101,8 @@ def test_invitation_accept_and_remove(client, setup):
     for suffix in ("/accept", "/reject"):
         assert client.post(action + suffix, headers=guest_auth).status_code == 409
     assert client.get(path, headers=guest_auth).status_code == 200
+    members = {m["user_id"]: (m["name"], m["email"]) for m in client.get(path + "/members", headers=guest_auth).json()}
+    assert members == {owner["id"]: ("Owner", "owner@example.com"), guest["id"]: ("Guest", "guest@example.com")}
     assert client.post(path + "/invitations", headers=auth, json=body).status_code == 409
     assert client.delete(path + "/members/" + owner["id"], headers=auth).status_code == 400
     assert client.delete(path + "/members/" + guest["id"], headers=guest_auth).status_code == 403
@@ -116,7 +120,8 @@ def test_reject_and_group_scoping(client, setup):
     path = BASE + "/groups/" + group["id"]
     invitation = client.post(path + "/invitations", headers=auth, json=dict(invited_user_id=guest["id"])).json()
     action = BASE + "/invitations/" + invitation["id"]
-    assert client.post(action + "/reject", headers=guest_auth).json()["status"] == "rejected"
+    rejected = client.post(action + "/reject", headers=guest_auth).json()
+    assert (rejected["status"], rejected["group_name"], rejected["invited_by_name"]) == ("rejected", "Friends", "Owner")
     assert client.post(action + "/accept", headers=guest_auth).status_code == 409
     assert client.get(path, headers=guest_auth).status_code == 403
     assert client.post(BASE + "/invitations/" + str(uuid4()) + "/accept", headers=guest_auth).status_code == 404

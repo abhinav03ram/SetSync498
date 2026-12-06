@@ -56,6 +56,12 @@ struct Invitation: Codable, Identifiable, Sendable {
     let invitedBy: String
     let status: String
     let createdAt: String
+    // Display names joined by the server. An invitee is not a group member yet,
+    // so these are the only way to show who invited them and to which group.
+    // Optional so older saved offline copies and demo rows still decode.
+    var groupName: String? = nil
+    var invitedByName: String? = nil
+    var invitedUserName: String? = nil
 }
 
 struct ArtistPreference: Codable, Identifiable, Sendable {

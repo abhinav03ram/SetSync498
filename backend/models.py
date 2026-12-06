@@ -38,6 +38,11 @@ class Performance(Model):
     stage_id: UUID
     start_time: AwareDatetime
     end_time: AwareDatetime
+    # Display names joined from artists/stages so clients can show
+    # "Nova · Grove" instead of raw IDs. Optional so the response stays
+    # backward compatible with clients that only read the IDs.
+    artist_name: str | None = None
+    stage_name: str | None = None
 
 class Group(Model):
     id: UUID
@@ -50,6 +55,9 @@ class GroupMember(Model):
     group_id: UUID
     user_id: UUID
     joined_at: AwareDatetime
+    # Joined from users so the member list shows people, not IDs.
+    name: str | None = None
+    email: str | None = None
 
 class Invitation(Model):
     id: UUID
@@ -58,6 +66,11 @@ class Invitation(Model):
     invited_by: UUID
     status: str
     created_at: AwareDatetime
+    # Joined display names. The invitee is not yet a group member, so the
+    # client cannot look up the group or inviter name any other way.
+    group_name: str | None = None
+    invited_by_name: str | None = None
+    invited_user_name: str | None = None
 
 class ArtistPreference(Model):
     id: UUID
@@ -83,7 +96,7 @@ class ScheduleOption(Model):
     id: UUID
     group_id: UUID
     schedule_id: UUID | None = None
-    option_type: str
+    option_type: str # balanced, max_must_sees, max_together (duplicates are dropped)
     score: float
     details_json: str
 

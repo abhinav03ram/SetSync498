@@ -17,7 +17,6 @@ struct GroupView: View {
                 Card {
                     HStack { Text(store.group?.name ?? "Your group").font(.title2.bold()); Spacer(); Text(store.isOrganizer ? "Organizer" : "Member").font(.caption).padding(7).background(.quaternary, in: Capsule()) }
                     Text(store.festival?.location ?? "Festival planning, together").font(.subheadline).foregroundStyle(.secondary)
-                    Text("Group ID: \(store.selectedGroupID ?? "")").font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 HStack {
                     Eyebrow("Members · \(store.members.count)")
@@ -37,7 +36,7 @@ struct GroupView: View {
                         if member.userId != store.members.last?.userId { Divider() }
                     }
                     ForEach(store.sentInvitations.filter { $0.groupId == store.selectedGroupID && $0.status == "pending" }) { invitation in
-                        Label("\(store.person(invitation.invitedUserId)) · invited", systemImage: "envelope").font(.subheadline).foregroundStyle(.secondary)
+                        Label("\(invitation.invitedUserName ?? store.person(invitation.invitedUserId)) · invited", systemImage: "envelope").font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
                 Eyebrow("Festival")
@@ -48,8 +47,8 @@ struct GroupView: View {
                 Eyebrow("Invitations for you")
                 ForEach(store.invitations.filter { $0.status == "pending" }) { invitation in
                     Card {
-                        Text("Join \(store.groups.first { $0.id == invitation.groupId }?.name ?? "a festival group")").font(.headline)
-                        Text("Invited by \(store.person(invitation.invitedBy))").font(.subheadline).foregroundStyle(.secondary)
+                        Text("Join \(invitation.groupName ?? store.groups.first { $0.id == invitation.groupId }?.name ?? "a festival group")").font(.headline)
+                        Text("Invited by \(invitation.invitedByName ?? store.person(invitation.invitedBy))").font(.subheadline).foregroundStyle(.secondary)
                         HStack {
                             Button("Decline", role: .destructive) { Task { await store.perform { try await store.respondInvitation(invitation, accept: false) } } }
                             Spacer()
