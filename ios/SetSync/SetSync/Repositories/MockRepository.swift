@@ -133,7 +133,10 @@ actor MockRepository: SetSyncRepository {
             if r.method == "DELETE", parts.count == 4 { tables["members"]?.removeAll { $0["group_id"] as? String == group && $0["user_id"] as? String == parts[3] }; return NSNull() }
             return rows("members", "group_id", group)
         case "invitations":
-            var row = body; row["id"] = id; row["group_id"] = group; row["invited_by"] = DemoFixture.userID; row["status"] = "pending"; row["created_at"] = now
+            // Mirror the server: find the demo person by email, or fail like a 404.
+            let email = (body["email"] as? String ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+            guard let invitee = DemoFixture.people.keys.first(where: { DemoFixture.email($0) == email }) else { throw fail("No SetSync account uses that email. Ask your friend to sign up first.") }
+            var row = body; row.removeValue(forKey: "email"); row["invited_user_id"] = invitee; row["invited_user_name"] = DemoFixture.people[invitee]; row["id"] = id; row["group_id"] = group; row["invited_by"] = DemoFixture.userID; row["status"] = "pending"; row["created_at"] = now
             tables["invitations", default: []].append(row); return row
         case "preferences":
             if parts.count == 3 { return rows("preferences", "group_id", group) }
@@ -216,6 +219,8 @@ enum DemoFixture {
     static let artists = Dictionary(uniqueKeysWithValues: ["Nova", "Echo", "Lumen", "Vale", "Kestrel", "Harbor", "Mira Sol"].enumerated().map { (id(30 + $0.offset), $0.element) })
     static let stages = [id(20): "Main Stage", id(21): "Grove Stage", id(22): "Forest Stage"]
     static let people = [id(1): "Alex", id(2): "Sam", id(3): "Jordan", id(4): "Daniel"]
+    /// Demo sign-up emails, matching the backend seed (name@example.com).
+    static func email(_ userID: String) -> String? { people[userID].map { $0.lowercased() + "@example.com" } }
     static func timestamp(_ time: String, day: String = "14") -> String { "2026-11-\(day)T\(time):00-05:00" }
     static func planItems(schedule: String) -> [[String: Any]] {
         [item(70, schedule, performance: id(40), start: "17:00", end: "17:45"), item(71, schedule, performance: nil, start: "18:00", end: "18:30"), item(72, schedule, performance: id(47), start: "20:45", end: "21:30")]

@@ -108,9 +108,11 @@ def remove_member(group_id: UUID, user_id: UUID, user=Depends(require_creator), 
 def invite(group_id: UUID, body: InvitationCreateRequest, user=Depends(require_creator), db=Depends(get_db)):
     # Acquire the write lock before checking duplicates (the shared schema has no unique invitation index).
     db.execute("BEGIN IMMEDIATE")
-    target, group = str(body.invited_user_id), str(group_id)
-    if not db.execute("SELECT 1 FROM users WHERE id=?", (target,)).fetchone():
-        raise HTTPException(404, "User not found")
+    # Emails are stored lowercased at registration, so normalize before matching.
+    invitee = db.execute("SELECT id FROM users WHERE email=?", (body.email.strip().lower(),)).fetchone()
+    if invitee is None:
+        raise HTTPException(404, "No SetSync account uses that email. Ask your friend to sign up first.")
+    target, group = invitee["id"], str(group_id)
     if db.execute("SELECT 1 FROM group_members WHERE group_id=? AND user_id=?", (group, target)).fetchone():
         raise HTTPException(409, "User is already a member")
     if db.execute("SELECT 1 FROM invitations WHERE group_id=? AND invited_user_id=? AND status='pending'", (group, target)).fetchone():

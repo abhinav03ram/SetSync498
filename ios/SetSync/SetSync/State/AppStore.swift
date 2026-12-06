@@ -143,10 +143,12 @@ final class AppStore {
         let created: Group = try await repository.execute(try .write("groups", GroupCreateRequest(name: name, festivalId: festivalID)))
         groups.append(created); try await selectGroup(created.id); notice = "\(created.name) created. Invite your friends next."
     }
-    func invite(_ ids: [String]) async throws {
+    /// Sends one invitation per email. Throws the server's message (for example,
+    /// no account uses that email) and stops at the first failure.
+    func invite(emails: [String]) async throws {
         try requireOnline()
-        for id in ids {
-            let invitation: Invitation = try await repository.execute(try .write(groupPath + "/invitations", InvitationCreateRequest(invitedUserId: id)))
+        for email in emails {
+            let invitation: Invitation = try await repository.execute(try .write(groupPath + "/invitations", InvitationCreateRequest(email: email)))
             sentInvitations.append(invitation)
         }
         notice = "Invitations sent"

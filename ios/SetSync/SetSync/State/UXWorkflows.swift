@@ -61,21 +61,23 @@ struct OptionPager {
 /// Successfully completed operations are removed from the draft on partial failure.
 @MainActor @Observable
 final class MemberChangesDraft: Identifiable {
-    var invitationIDs: Set<String> = []
+    /// Lowercased emails of people to invite when the organizer confirms.
+    var invitationEmails: Set<String> = []
     var removalIDs: Set<String> = []
     let groupID: String
     init(groupID: String, initialRemoval: String? = nil) {
         self.groupID = groupID
         if let initialRemoval { removalIDs.insert(initialRemoval) }
     }
-    var hasChanges: Bool { !invitationIDs.isEmpty || !removalIDs.isEmpty }
+    var hasChanges: Bool { !invitationEmails.isEmpty || !removalIDs.isEmpty }
     func confirm(store: AppStore) async throws {
         try store.requireOnline()
         guard store.selectedGroupID == groupID else { throw APIError(code: "group", message: "The selected group changed. Reopen its member editor.") }
-        guard store.isOrganizer || removalIDs.isEmpty else { throw APIError(code: "permission", message: "Only the organizer can remove members.") }
+        guard store.isOrganizer || (removalIDs.isEmpty && invitationEmails.isEmpty) else { throw APIError(code: "permission", message: "Only the organizer can invite or remove members.") }
         guard !removalIDs.contains(store.user?.id ?? ""), !removalIDs.contains(store.group?.creatorId ?? "") else { throw APIError(code: "permission", message: "The organizer cannot be removed from this screen.") }
-        for id in invitationIDs.sorted() {
-            try await store.invite([id]); invitationIDs.remove(id)
+        // Remove each email once sent, so a retry after a failure skips the ones that worked.
+        for email in invitationEmails.sorted() {
+            try await store.invite(emails: [email]); invitationEmails.remove(email)
         }
         for id in removalIDs.sorted() {
             try await store.removeMember(id); removalIDs.remove(id)

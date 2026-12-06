@@ -82,9 +82,10 @@ def test_group_isolation_and_creation(client, setup):
 def test_invitation_accept_and_remove(client, setup):
     owner, auth, guest, guest_auth, _, stranger_auth, group = setup
     path = BASE + "/groups/" + group["id"]
-    body = dict(invited_user_id=guest["id"])
+    body = dict(email=guest["email"])
     assert client.post(path + "/invitations", headers=guest_auth, json=body).status_code == 403
-    assert client.post(path + "/invitations", headers=auth, json=dict(invited_user_id=str(uuid4()))).status_code == 404
+    missing = client.post(path + "/invitations", headers=auth, json=dict(email="nobody@example.com"))
+    assert missing.status_code == 404 and "No SetSync account" in missing.json()["message"]
     invitation = client.post(path + "/invitations", headers=auth, json=body)
     assert invitation.status_code == 200, invitation.text
     invitation = invitation.json()
@@ -118,7 +119,9 @@ def test_invitation_accept_and_remove(client, setup):
 def test_reject_and_group_scoping(client, setup):
     _, auth, guest, guest_auth, _, _, group = setup
     path = BASE + "/groups/" + group["id"]
-    invitation = client.post(path + "/invitations", headers=auth, json=dict(invited_user_id=guest["id"])).json()
+    # Emails match regardless of case and surrounding spaces.
+    invitation = client.post(path + "/invitations", headers=auth, json=dict(email="  " + guest["email"].upper() + " ")).json()
+    assert invitation["invited_user_id"] == guest["id"]
     action = BASE + "/invitations/" + invitation["id"]
     rejected = client.post(action + "/reject", headers=guest_auth).json()
     assert (rejected["status"], rejected["group_name"], rejected["invited_by_name"]) == ("rejected", "Friends", "Owner")
