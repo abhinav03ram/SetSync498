@@ -70,8 +70,8 @@ final class AppStore {
     func person(_ id: String) -> String { id == user?.id ? (user?.name ?? "You") : userNames[id] ?? members.first(where: { $0.userId == id })?.name ?? "Member · \(id.shortID)" }
     func priority(_ id: String) -> Priority? { myPreferences.first(where: { $0.artistId == id }).flatMap { Priority(rawValue: $0.priority) } }
     func performance(_ item: ScheduleItem) -> Performance? { performances.first { $0.id == item.performanceId } }
-    func title(_ item: ScheduleItem) -> String { performance(item).map { artist($0.artistId) } ?? (item.itemType == "break" ? "Break" : item.itemType.capitalized) }
-    func subtitle(_ item: ScheduleItem) -> String { performance(item).map { stage($0.stageId) } ?? "Planning input" }
+    func title(_ item: ScheduleItem) -> String { performance(item).map { artist($0.artistId) } ?? item.breakName ?? item.itemType.capitalized }
+    func subtitle(_ item: ScheduleItem) -> String { performance(item).map { stage($0.stageId) } ?? item.breakLocation ?? (item.itemType == "break" ? "" : "Planning input") }
     func attendance(_ item: ScheduleItem) -> String { item.userId.map { person($0) } ?? "Whole group" }
     func details(_ option: ScheduleOption) -> OptionDetails { (try? APIClient.decoder().decode(OptionDetails.self, from: Data(option.detailsJson.utf8))) ?? OptionDetails(explanation: "Review the server-provided details below.") }
 
@@ -265,14 +265,35 @@ final class AppStore {
         let _: Schedule = try await repository.execute(try .write(groupPath + "/schedules/" + created.id, method: "PATCH", ScheduleUpdateRequest(name: nil, isActive: true)))
         try await loadSelection(); scope = .mine; notice = "Empty plan created. Add performances to your personal plan."
     }
-    func savePersonal(_ items: [ScheduleItem]) async throws {
+    func savePersonal(_ items: [ScheduleItem], scheduleID: String? = nil) async throws {
         try requireOnline()
         guard let active = activeSchedule, let user else { throw APIError(code: "plan", message: "Create or apply an active group plan first.") }
-        let owned = items.map { item in
-            ScheduleItem(id: item.userId == user.id ? item.id : UUID().uuidString, scheduleId: active.id, performanceId: item.performanceId, userId: user.id, itemType: item.itemType, startTime: item.startTime, endTime: item.endTime)
+        guard (scheduleID == nil || scheduleID == active.id), items.allSatisfy({ $0.scheduleId == active.id }) else {
+            throw APIError(code: "plan", message: "The active schedule changed. Reopen your plan and try again.")
         }
-        personalItems = try await repository.execute(try .write(groupPath + "/personal-schedule", method: "PATCH", PersonalScheduleRequest(items: owned)))
+        let previous = Dictionary(uniqueKeysWithValues: personalItems.map { ($0.id, $0) })
+        for item in items {
+            if let old = previous[item.id], old.itemType != item.itemType || old.performanceId != item.performanceId,
+               !old.canReplace(withType: item.itemType, start: item.startTime, end: item.endTime) {
+                throw APIError(code: "plan", message: "A replacement involving a performance must overlap the original event.")
+            }
+        }
+        var copies: [String: String] = [:]
+        let owned = items.map { item in
+            let id = item.userId == user.id ? item.id : UUID().uuidString
+            if id != item.id, previous[item.id] != nil { copies[item.id] = id }
+            return ScheduleItem(id: id, scheduleId: active.id, performanceId: item.performanceId, userId: user.id, itemType: item.itemType, startTime: item.startTime, endTime: item.endTime,
+                                breakName: item.breakName, breakLocation: item.breakLocation)
+        }
+        personalItems = try await repository.execute(try .write(
+            groupPath + "/personal-schedule", method: "PATCH",
+            PersonalScheduleRequest(items: owned, scheduleId: active.id, copiedItemIds: copies)
+        ))
         scope = .mine; notice = "Saved to your plan. Group schedule unchanged."
+    }
+    func personalHistory() async throws -> [PersonalScheduleRevision] {
+        try requireOnline()
+        return try await repository.execute(APIRequest(groupPath + "/personal-schedule/history"))
     }
     func item(for performance: Performance) -> ScheduleItem {
         ScheduleItem(id: UUID().uuidString, scheduleId: activeSchedule?.id ?? "", performanceId: performance.id, userId: user?.id, itemType: "performance", startTime: performance.startTime, endTime: performance.endTime)
@@ -370,13 +391,17 @@ final class AppStore {
                 issues.append(TimingIssue(first: first, second: second, overlap: true, availableMinutes: Int(start.timeIntervalSince(end) / 60), walkMinutes: 0))
             }
         }
-        for (a,b) in zip(sorted, sorted.dropFirst()) {
-            guard let end = FestivalClock.date(a.endTime), let start = FestivalClock.date(b.startTime) else { continue }
-            let gap = Int(start.timeIntervalSince(end)/60)
-            let stageA = performances.first { $0.id == a.performanceId }?.stageId
-            let stageB = performances.first { $0.id == b.performanceId }?.stageId
-            let walk = stageA != nil && stageB != nil && stageA != stageB ? walkMinutes : 0
-            if gap >= 0 && gap < walk { issues.append(TimingIssue(first: a, second: b, overlap: false, availableMinutes: gap, walkMinutes: walk)) }
+        let staged = sorted.compactMap { item in
+            performances.first { $0.id == item.performanceId }.map { (item, $0.stageId) }
+        }
+        for ((first, firstStage), (second, secondStage)) in zip(staged, staged.dropFirst()) {
+            guard firstStage != secondStage,
+                  let end = FestivalClock.date(first.endTime), let start = FestivalClock.date(second.startTime),
+                  start >= end else { continue }
+            let gap = Int(start.timeIntervalSince(end) / 60)
+            if gap < walkMinutes {
+                issues.append(TimingIssue(first: first, second: second, overlap: false, availableMinutes: gap, walkMinutes: walkMinutes))
+            }
         }
         return issues
     }

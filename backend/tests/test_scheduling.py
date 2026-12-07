@@ -247,12 +247,12 @@ def test_personal_patch_replaces_only_own_items(as_user, db_path):
     assert rows(db_path, "SELECT id FROM schedule_items WHERE user_id=?", (JORDAN,)) == []
 
 
-def test_personal_override_hides_overlapping_group_item(as_user):
+def test_personal_snapshot_omits_all_unsent_group_items(as_user):
     schedule, _ = applied(as_user, "max_together")
     assert NOVA_SET in [i["performance_id"] for i in as_user(JORDAN).get(f"{BASE}/personal-schedule").json()]
     as_user(JORDAN).patch(f"{BASE}/personal-schedule", json={"items": [item(schedule["id"], ECHO_SET)]})
     jordan = [i["performance_id"] for i in as_user(JORDAN).get(f"{BASE}/personal-schedule").json()]
-    assert ECHO_SET in jordan and NOVA_SET not in jordan and LUMEN_SET in jordan
+    assert jordan == [ECHO_SET]
     assert NOVA_SET in [i["performance_id"] for i in as_user(SAM).get(f"{BASE}/personal-schedule").json()]
 
 
@@ -320,3 +320,217 @@ def test_meetups_are_isolated_per_group(as_user):
     assert client.patch(f"{other}/{meetup['id']}", json={"status": "cancelled"}).status_code == 404
     assert client.post(f"{other}/{meetup['id']}/respond", json={"response": "yes"}).status_code == 404
     assert as_user(OUTSIDER).post(f"{BASE}/meetups/{meetup['id']}/respond", json={"response": "yes"}).status_code == 403
+
+
+def test_personal_edit_lifecycle_and_private_history(as_user, db_path):
+    schedule, _ = applied(as_user, "max_together")
+    sid = schedule["id"]
+    path = f"{BASE}/personal-schedule"
+    history = path + "/history"
+    shared = as_user(SAM).get(path).json()
+    client = as_user(JORDAN)
+    assert client.get(path).json() == shared
+    assert client.get(history).json() == []
+    nova = next(row for row in shared if row["performance_id"] == NOVA_SET)
+
+    def save(items, copies=None):
+        response = client.patch(path, json={"schedule_id": sid, "items": items, "copied_item_ids": copies or {}})
+        assert response.status_code == 200, response.text
+        saved = response.json()
+        assert client.get(path).json() == saved
+        return saved
+
+    original_copies = {row["id"]: str(uuid4()) for row in shared if row["id"] != nova["id"]}
+    retained = [{**row, "id": original_copies[row["id"]]} for row in shared if row["id"] in original_copies]
+    rest = item(sid, item_type="break", start="04:55", end="05:15")
+    # 11:55 PM to 12:15 AM in Detroit.
+    rest.update(start_time="2026-11-12T23:55:00-05:00", end_time="2026-11-13T00:15:00-05:00")
+    echo = item(sid, ECHO_SET)
+    plan = save(retained + [echo, rest], original_copies)
+    assert nova["performance_id"] not in [row["performance_id"] for row in plan]
+    assert any(row["performance_id"] == ECHO_SET for row in plan)
+    assert plan[-1]["start_time"] == "2026-11-13T04:55:00Z"
+    assert plan[-1]["end_time"] == "2026-11-13T05:15:00Z"
+    first = client.get(history).json()[0]
+    assert first["schedule_id"] == sid and first["user_id"] == JORDAN
+    assert first["saved_at"]
+    assert [c["before"]["performance_id"] for c in first["changes"] if c["before"]] == [NOVA_SET]
+    assert sorted(c["after"]["item_type"] for c in first["changes"] if c["after"]) == ["break", "performance"]
+
+    # Replace a performance, edit a break, and check the paired before/after values.
+    plan = save([
+        {**row, "performance_id": NOVA_SET} if row["id"] == echo["id"] else
+        {**row, "end_time": "2026-11-13T05:25:00Z"} if row["id"] == rest["id"] else row
+        for row in plan
+    ])
+    changes = client.get(history).json()[0]["changes"]
+    assert [(change["before"]["label"], change["after"]["label"]) for change in changes] == [
+        ("Echo", "Nova"), ("Break", "Break")
+    ]
+    assert changes[0]["after"]["stage"]
+    assert changes[1]["after"]["end_time"] == "2026-11-13T05:25:00Z"
+
+    plan = save([
+        item(sid, item_type="break", item_id=echo["id"]) if row["id"] == echo["id"] else row
+        for row in plan if row["id"] != rest["id"]
+    ])
+    changes = client.get(history).json()[0]["changes"]
+    assert [(c["before"]["item_type"], c["after"]["item_type"] if c["after"] else None) for c in changes] == [
+        ("performance", "break"), ("break", None)
+    ]
+    plan = save([item(sid, ECHO_SET, item_id=echo["id"]) if row["id"] == echo["id"] else row for row in plan])
+    assert client.get(history).json()[0]["changes"][0]["after"]["performance_id"] == ECHO_SET
+
+    before_noop = client.get(history).json()
+    save([{**row, "id": str(uuid4())} for row in reversed(plan)])
+    assert client.get(history).json() == before_noop
+    assert save([]) == []
+    assert len(client.get(history).json()) == 5
+    assert len(rows(db_path, "SELECT * FROM personal_schedule_revisions")) == 5
+    with transaction(db_path) as db:
+        db.execute("UPDATE artists SET name='Renamed later' WHERE id=?", (uid(30),))
+    revisions = client.get(history).json()
+    assert revisions[-1] == first
+    assert [revision["saved_at"] for revision in revisions] == sorted(
+        (revision["saved_at"] for revision in revisions), reverse=True
+    )
+    assert as_user(SAM).get(history).json() == []
+    assert as_user(SAM).get(path).json() == shared
+    assert as_user(ALEX).get(history).json() == []
+    assert as_user(OUTSIDER).get(history).status_code == 403
+    assert as_user(JORDAN).get(f"/api/v1/groups/{OTHER_GROUP}/personal-schedule/history").status_code == 403
+
+
+def test_inherited_performance_replacement_and_group_reapplication(as_user):
+    owner = as_user(ALEX)
+    option = options_by_type(owner)["max_together"]
+    sid = apply(owner, option).json()["id"]
+    path = f"{BASE}/personal-schedule"
+    member = as_user(JORDAN)
+    inherited = member.get(path).json()
+    # Replace a shared set with a personal break, recording the source and new IDs.
+    old = inherited[0]
+    replacement = item(sid, item_type="break")
+    result = member.patch(path, json={"items": [replacement], "copied_item_ids": {old["id"]: replacement["id"]}})
+    assert result.status_code == 200, result.text
+    history = member.get(path + "/history").json()
+    assert history[0]["changes"][0]["before"]["item_type"] == "performance"
+    assert history[0]["changes"][0]["after"]["item_type"] == "break"
+    assert apply(as_user(ALEX), option).json()["id"] == sid
+    assert as_user(JORDAN).get(path).json() == result.json()
+    assert as_user(SAM).get(path).json()  # still inherits on the re-applied plan
+
+    fresh = options_by_type(as_user(ALEX))["max_together"]
+    assert apply(as_user(ALEX), fresh).json()["id"] != sid
+    assert as_user(JORDAN).get(path).json()[0]["item_type"] == "performance"
+    assert as_user(JORDAN).get(path + "/history").json() == history
+    as_user(ALEX).patch(f"{BASE}/schedules/{sid}", json={"is_active": True}).raise_for_status()
+    assert as_user(JORDAN).get(path).json() == result.json()
+
+
+def test_removing_an_inherited_break_persists(as_user, db_path):
+    schedule, _ = applied(as_user, "max_together")
+    sid = schedule["id"]
+    with transaction(db_path) as db:
+        db.execute("INSERT INTO schedule_items (id, schedule_id, performance_id, user_id, item_type, start_time, end_time) VALUES (?,?,NULL,NULL,'break',?,?)",
+                   (str(uuid4()), sid, "2026-11-13T04:00:00Z", "2026-11-13T05:00:00Z"))
+    path = f"{BASE}/personal-schedule"
+    client = as_user(JORDAN)
+    before = client.get(path).json()
+    assert any(row["item_type"] == "break" for row in before)
+    kept = [{**row, "id": str(uuid4())} for row in before if row["item_type"] != "break"]
+    client.patch(path, json={"items": kept}).raise_for_status()
+    assert all(row["item_type"] != "break" for row in client.get(path).json())
+    assert any(row["item_type"] == "break" for row in as_user(SAM).get(path).json())
+
+
+def test_revision_insert_failure_rolls_back_snapshot(as_user, db_path):
+    import sqlite3
+
+    schedule, _ = applied(as_user, "max_together")
+    path = f"{BASE}/personal-schedule"
+    client = as_user(JORDAN)
+    inherited = client.get(path).json()
+    with transaction(db_path) as db:
+        db.execute("""CREATE TRIGGER fail_revision BEFORE INSERT ON personal_schedule_revisions
+                      BEGIN SELECT RAISE(ABORT, 'test revision failure'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="test revision failure"):
+        client.patch(path, json={"items": [item(schedule["id"], ECHO_SET)]})
+    assert client.get(path).json() == inherited
+    assert client.get(path + "/history").json() == []
+    assert rows(db_path, "SELECT * FROM personal_schedule_snapshots") == []
+    assert rows(db_path, "SELECT * FROM schedule_items WHERE user_id=?", (JORDAN,)) == []
+
+
+def test_replacements_involving_a_performance_must_overlap(as_user):
+    schedule, _ = applied(as_user, "max_together")
+    client = as_user(JORDAN)
+    path = f"{BASE}/personal-schedule"
+    inherited = client.get(path).json()
+    nova = next(row for row in inherited if row["performance_id"] == NOVA_SET)
+    later = item(schedule["id"], LUMEN_SET, start="15:00", end="16:00")
+    response = client.patch(path, json={"items": [later], "copied_item_ids": {nova["id"]: later["id"]}})
+    assert response.status_code == 422 and "overlap the original" in response.json()["message"]
+    assert client.get(path).json() == inherited
+    assert client.get(path + "/history").json() == []
+
+    # A separate removal and addition can move attendance to a later slot.
+    client.patch(path, json={"items": [later]}).raise_for_status()
+    distant_break = item(schedule["id"], item_type="break", start="18:00", end="18:30", item_id=later["id"])
+    assert client.patch(path, json={"items": [distant_break]}).status_code == 422
+    client.patch(path, json={"items": [{**distant_break, "id": str(uuid4())}]}).raise_for_status()
+    saved_break = client.get(path).json()[0]
+    rescheduled_break = {**saved_break, "start_time": "2026-11-12T19:00:00Z", "end_time": "2026-11-12T19:30:00Z"}
+    client.patch(path, json={"items": [rescheduled_break]}).raise_for_status()
+    assert client.patch(path, json={"items": [{**later, "id": saved_break["id"]}]}).status_code == 422
+    assert client.get(path).json()[0]["start_time"] == rescheduled_break["start_time"]
+
+
+def test_break_with_split_attendance_preserves_published_group_set(as_user, db_path):
+    schedule, _ = applied(as_user, "max_together")
+    path = f"{BASE}/personal-schedule"
+    jordan = as_user(JORDAN)
+    original = jordan.get(path).json()
+    nova = next(row for row in original if row["performance_id"] == NOVA_SET)
+    sid = schedule["id"]
+    early = item(sid, NOVA_SET, start="14:00", end="14:20")
+    rest = item(sid, item_type="break", start="14:20", end="14:35")
+    late = item(sid, NOVA_SET, start="14:35", end="15:00")
+    retained = [{**row, "id": str(uuid4())} for row in original if row["id"] != nova["id"]]
+    response = jordan.patch(path, json={"items": retained + [early, rest, late],
+                                        "copied_item_ids": {nova["id"]: early["id"]}})
+    response.raise_for_status()
+    saved = jordan.get(path).json()
+    assert saved == response.json()
+    assert [row["id"] for row in saved[:3]] == [early["id"], rest["id"], late["id"]]
+    revision = jordan.get(path + "/history").json()[0]
+    assert len(revision["changes"]) == 3
+    changed = next(change for change in revision["changes"] if change["before"])
+    assert changed["before"]["end_time"] == "2026-11-12T15:00:00Z"
+    assert changed["after"]["end_time"] == "2026-11-12T14:20:00Z"
+    assert as_user(SAM).get(path).json() == original
+    assert rows(db_path, "SELECT end_time FROM performances WHERE id=?", (NOVA_SET,))[0]["end_time"].startswith("2026-11-12T15:00:00")
+
+
+def test_break_name_and_free_text_location_persist_and_record_metadata_edits(as_user):
+    schedule, _ = applied(as_user, "max_together")
+    path = f"{BASE}/personal-schedule"
+    client = as_user(JORDAN)
+    rest = item(schedule["id"], item_type="break", start="18:00", end="18:30")
+    rest.update(break_name=" Bathroom break ", break_location=" East bathrooms ")
+    saved = client.patch(path, json={"items": [rest]}).raise_for_status().json()[0]
+    assert client.get(path).json() == [saved]
+    assert (saved["break_name"], saved["break_location"]) == ("Bathroom break", "East bathrooms")
+
+    edited = {**saved, "break_name": "Water break", "break_location": "Blue tent near entrance"}
+    client.patch(path, json={"items": [edited]}).raise_for_status()
+    assert client.get(path).json() == [edited]
+    changes = client.get(path + "/history").json()[0]["changes"]
+    assert len(changes) == 1
+    change = changes[0]
+    assert (change["before"]["label"], change["before"]["location"]) == ("Bathroom break", "East bathrooms")
+    assert (change["after"]["label"], change["after"]["location"]) == ("Water break", "Blue tent near entrance")
+    assert change["after"]["stage"] is None
+    metadata_on_set = {**item(schedule["id"], ECHO_SET), "break_location": "Wrong item type"}
+    assert client.patch(path, json={"items": [metadata_on_set]}).status_code == 422
+    assert client.get(path).json() == [edited]

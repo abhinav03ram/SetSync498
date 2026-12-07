@@ -133,8 +133,12 @@ struct AgendaRow: View {
             RoundedRectangle(cornerRadius: 2).fill(item.itemType == "break" ? Color.secondary.opacity(0.4) : SetSyncStyle.accent).frame(width: 3)
             VStack(alignment: .leading, spacing: 5) {
                 Label(store.title(item), systemImage: item.itemType == "break" ? "cup.and.saucer" : "music.note").font(.headline)
-                Text(store.subtitle(item)).font(.subheadline).foregroundStyle(.secondary)
+                if let subtitle = store.subtitle(item).nonempty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
                 Text(store.attendance(item)).font(.caption).foregroundStyle(.secondary)
+                if store.scope == .mine, let performance = store.performance(item),
+                   let note = item.attendanceNote(for: performance) {
+                    Text(note).font(.caption).foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: 0)
         }.fixedSize(horizontal: false, vertical: true).padding(.vertical, 5)

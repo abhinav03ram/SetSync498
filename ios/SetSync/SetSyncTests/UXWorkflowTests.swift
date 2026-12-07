@@ -5,11 +5,11 @@ private actor FailingWorkflowRepository: SetSyncRepository {
     nonisolated let isDemo = true
     private let backing = MockRepository()
     private var generationFailures: Int
-    private var failingInviteID: String?
+    private var failingInviteEmail: String?
     private var preferenceFailures: Int
     private(set) var constraintWrites = 0
-    init(generationFailures: Int = 0, failingInviteID: String? = nil, preferenceFailures: Int = 0) {
-        self.generationFailures = generationFailures; self.failingInviteID = failingInviteID; self.preferenceFailures = preferenceFailures
+    init(generationFailures: Int = 0, failingInviteEmail: String? = nil, preferenceFailures: Int = 0) {
+        self.generationFailures = generationFailures; self.failingInviteEmail = failingInviteEmail; self.preferenceFailures = preferenceFailures
     }
     func setToken(_ token: String?) async { await backing.setToken(token) }
     func execute<T: Decodable & Sendable>(_ request: APIRequest) async throws -> T {
@@ -18,7 +18,7 @@ private actor FailingWorkflowRepository: SetSyncRepository {
         }
         if request.path.hasSuffix("/invitations"), request.method == "POST", let body = request.body {
             let invite = try APIClient.decoder().decode(InvitationCreateRequest.self, from: body)
-            if invite.invitedUserId == failingInviteID { failingInviteID = nil; throw APIError(code: "503", message: "Invite temporarily unavailable") }
+            if invite.email == failingInviteEmail { failingInviteEmail = nil; throw APIError(code: "503", message: "Invite temporarily unavailable") }
         }
         if request.path.contains("/preferences/"), request.method == "PUT", preferenceFailures > 0 {
             preferenceFailures -= 1; throw APIError(code: "503", message: "Preference not saved")
@@ -92,9 +92,10 @@ final class UXWorkflowTests: XCTestCase {
     }
     @MainActor func testMemberChangesRemainLocalUntilSingleConfirmation() async throws {
         let store = AppStore(repository: MockRepository()); await store.start()
-        let daniel = DemoFixture.id(4), friend = DemoFixture.id(8)
+        let daniel = DemoFixture.id(4), friend = DemoFixture.id(2)
+        try await store.removeMember(friend)
         let draft = MemberChangesDraft(groupID: DemoFixture.groupID, initialRemoval: daniel)
-        draft.invitationIDs.insert(friend)
+        draft.invitationEmails.insert("sam@example.com")
         XCTAssertTrue(store.members.contains { $0.userId == daniel })
         XCTAssertTrue(store.sentInvitations.isEmpty)
         draft.removalIDs.remove(daniel)
@@ -106,13 +107,15 @@ final class UXWorkflowTests: XCTestCase {
         XCTAssertFalse(draft.hasChanges)
     }
     @MainActor func testPartialMemberConfirmationResumesOnlyRemainingOperations() async throws {
-        let repository = FailingWorkflowRepository(failingInviteID: DemoFixture.id(9))
+        let repository = FailingWorkflowRepository(failingInviteEmail: "sam@example.com")
         let store = AppStore(repository: repository); await store.start()
         let draft = MemberChangesDraft(groupID: DemoFixture.groupID, initialRemoval: DemoFixture.id(4))
-        draft.invitationIDs = [DemoFixture.id(8), DemoFixture.id(9)]
+        try await store.removeMember(DemoFixture.id(2))
+        try await store.removeMember(DemoFixture.id(3))
+        draft.invitationEmails = ["jordan@example.com", "sam@example.com"]
         do { try await draft.confirm(store: store); XCTFail("Expected second invite to fail") } catch {}
         XCTAssertEqual(store.sentInvitations.count, 1)
-        XCTAssertEqual(draft.invitationIDs, [DemoFixture.id(9)])
+        XCTAssertEqual(draft.invitationEmails, ["sam@example.com"])
         XCTAssertTrue(store.members.contains { $0.userId == DemoFixture.id(4) })
         try await draft.confirm(store: store)
         XCTAssertEqual(store.sentInvitations.count, 2)
