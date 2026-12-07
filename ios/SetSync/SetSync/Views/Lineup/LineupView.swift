@@ -7,9 +7,7 @@ struct LineupView: View {
     @Environment(AppStore.self) private var store
     @State private var filters = LineupFilters()
     @State private var sortMode: SortMode = .time
-    @State private var showTimeRange = false
-    @State private var rangeStart = Date()
-    @State private var rangeEnd = Date()
+    @State private var timeRangeDraft: TimeRangeDraft?
     @State private var showSpotify = false
     @State private var results: [Performance]?
     @State private var searchError: String?
@@ -20,10 +18,20 @@ struct LineupView: View {
     }
     var body: some View {
         let performances = filtered
+        let festivalDays = Dictionary(grouping: store.performances, by: { FestivalClock.dayKey($0.startTime) })
         Screen {
             FestivalHeader()
             HStack {
-                Menu { Button("All days") { filters.day = "" }; ForEach(store.days, id: \.self) { date in Button(date) { filters.day = date } } } label: { Label(filters.day.isEmpty ? "All days" : filters.day, systemImage: "calendar") }
+                Menu {
+                    Button("All days") { filters.day = "" }
+                    ForEach(festivalDays.keys.sorted(), id: \.self) { day in
+                        let title = festivalDays[day]?.first.map { FestivalClock.day($0.startTime) } ?? day
+                        Button(title) { filters.day = day }
+                    }
+                } label: {
+                    let title = festivalDays[filters.day]?.first.map { FestivalClock.day($0.startTime) }
+                    Label(title ?? "All days", systemImage: "calendar")
+                }
                 Spacer()
                 Menu { Button("All stages") { filters.stageID = "" }; ForEach(Array(Set(store.performances.map(\.stageId))).sorted(), id: \.self) { id in Button(store.stage(id)) { filters.stageID = id } } } label: { Label(filters.stageID.isEmpty ? "All stages" : store.stage(filters.stageID), systemImage: "slider.horizontal.3") }
             }.font(.subheadline).buttonStyle(.bordered)
@@ -82,10 +90,16 @@ struct LineupView: View {
             filters.day = ""
             filters.stageID = ""
             filters.timeRange = nil
-            showTimeRange = false
+            timeRangeDraft = nil
             results = nil
         }
-        .sheet(isPresented: $showTimeRange) { timeRangeEditor }
+        .sheet(item: $timeRangeDraft) { draft in
+            LineupTimeRangeEditor(
+                draft: draft,
+                canClear: filters.timeRange != nil,
+                onApply: { filters.timeRange = $0 }
+            )
+        }
         .sheet(isPresented: $showSpotify) { SpotifyView() }
         .refreshable { if !store.offline { await store.perform { try await store.refresh() } } }
     }
@@ -112,49 +126,78 @@ struct LineupView: View {
 
     private func editTimeRange() {
         if let range = filters.timeRange {
-            rangeStart = range.lowerBound
-            rangeEnd = range.upperBound
+            timeRangeDraft = TimeRangeDraft(startMinute: range.startMinute, endMinute: range.endMinute)
         } else {
             let first = store.performances
                 .filter { filters.day.isEmpty || FestivalClock.dayKey($0.startTime) == filters.day }
                 .compactMap { FestivalClock.date($0.startTime) }
                 .min() ?? Date()
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = FestivalClock.zone
-            rangeStart = calendar.dateInterval(of: .minute, for: first)?.start ?? first
-            rangeEnd = rangeStart.addingTimeInterval(3600)
+            let startMinute = TimeRangeDraft.minute(of: first, in: FestivalClock.zone)
+            timeRangeDraft = TimeRangeDraft(startMinute: startMinute, endMinute: (startMinute + 60) % 1440)
         }
-        showTimeRange = true
+    }
+}
+
+private struct TimeRangeDraft: Identifiable {
+    let id = UUID()
+    // The pickers edit clock times on a fixed UTC day so hidden dates and DST
+    // do not affect the available times. Filtering interprets them locally.
+    static let pickerZone = TimeZone(secondsFromGMT: 0)!
+    var start: Date
+    var end: Date
+
+    init(startMinute: Int, endMinute: Int) {
+        start = Date(timeIntervalSinceReferenceDate: TimeInterval(startMinute * 60))
+        end = Date(timeIntervalSinceReferenceDate: TimeInterval(endMinute * 60))
     }
 
-    private var timeRangeEditor: some View {
-        let range = LineupFilters.timeRange(from: rangeStart, to: rangeEnd)
-        return NavigationStack {
+    static func minute(of date: Date, in zone: TimeZone) -> Int {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        return calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date)
+    }
+
+    var range: LineupTimeRange? {
+        LineupTimeRange(startMinute: Self.minute(of: start, in: Self.pickerZone),
+                        endMinute: Self.minute(of: end, in: Self.pickerZone))
+    }
+}
+
+private struct LineupTimeRangeEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: TimeRangeDraft
+    let canClear: Bool
+    let onApply: (LineupTimeRange?) -> Void
+
+    var body: some View {
+        let range = draft.range
+        NavigationStack {
             Form {
                 Section {
-                    DatePicker("Start", selection: $rangeStart)
-                    DatePicker("End", selection: $rangeEnd)
+                    DatePicker("Start", selection: $draft.start, displayedComponents: .hourAndMinute)
+                    DatePicker(range?.endsNextDay == true ? "End (next day)" : "End",
+                               selection: $draft.end, displayedComponents: .hourAndMinute)
                 } footer: {
-                    Text(range == nil ? "End must be after start. Times are in \(FestivalClock.zoneName)." : "Times are in \(FestivalClock.zoneName).")
+                    Text(range == nil ? "Choose different start and end times. Times are in \(FestivalClock.zoneName)." : "Times are in \(FestivalClock.zoneName).")
                 }
-                if filters.timeRange != nil {
+                if canClear {
                     Button("Clear time range") {
-                        filters.timeRange = nil
-                        showTimeRange = false
+                        onApply(nil)
+                        dismiss()
                     }
                 }
             }
-            .environment(\.timeZone, FestivalClock.zone)
+            .environment(\.timeZone, TimeRangeDraft.pickerZone)
             .navigationTitle("Time range")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showTimeRange = false }
+                    Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Apply") {
-                        filters.timeRange = range
-                        showTimeRange = false
+                        onApply(range)
+                        dismiss()
                     }.disabled(range == nil)
                 }
             }

@@ -5,7 +5,7 @@ struct LineupFilters {
     var day = ""
     var stageID = ""
     var mustOnly = false
-    var timeRange: Range<Date>?
+    var timeRange: LineupTimeRange?
 
     mutating func reset() { self = Self() }
 
@@ -18,11 +18,37 @@ struct LineupFilters {
         guard let start = FestivalClock.date(performance.startTime),
               let end = FestivalClock.date(performance.endTime),
               start < end else { return false }
-        // Touching either endpoint does not share any performance time.
-        return start < timeRange.upperBound && end > timeRange.lowerBound
+        return timeRange.overlaps(start: start, end: end, in: FestivalClock.zone)
+    }
+}
+
+struct LineupTimeRange {
+    let startMinute: Int
+    let endMinute: Int
+    var endsNextDay: Bool { endMinute < startMinute }
+
+    init?(startMinute: Int, endMinute: Int) {
+        guard (0..<1440).contains(startMinute), (0..<1440).contains(endMinute),
+              startMinute != endMinute else { return nil }
+        self.startMinute = startMinute
+        self.endMinute = endMinute
     }
 
-    static func timeRange(from start: Date, to end: Date) -> Range<Date>? {
-        start < end ? start..<end : nil
+    func overlaps(start: Date, end: Date, in zone: TimeZone) -> Bool {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let startDay = calendar.startOfDay(for: start)
+        // The early hours can overlap an overnight window that began yesterday.
+        var day = endsNextDay ? calendar.date(byAdding: .day, value: -1, to: startDay) ?? startDay : startDay
+        while day < end, let nextDay = calendar.date(byAdding: .day, value: 1, to: day) {
+            let windowStart = calendar.date(bySettingHour: startMinute / 60, minute: startMinute % 60, second: 0, of: day)
+            let windowEnd = calendar.date(bySettingHour: endMinute / 60, minute: endMinute % 60, second: 0, of: endsNextDay ? nextDay : day)
+            if let windowStart, let windowEnd, windowStart < windowEnd,
+               start < windowEnd, end > windowStart {
+                return true
+            }
+            day = nextDay
+        }
+        return false
     }
 }
