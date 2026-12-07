@@ -1,8 +1,10 @@
 CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS festivals (id TEXT PRIMARY KEY, name TEXT NOT NULL, location TEXT, start_date TEXT, end_date TEXT, timezone TEXT NOT NULL DEFAULT 'UTC');
-CREATE TABLE IF NOT EXISTS stages (id TEXT PRIMARY KEY, festival_id TEXT NOT NULL REFERENCES festivals(id), name TEXT NOT NULL, location TEXT);
+-- group_id/created_by are NULL for the festival's published (seeded) rows, which every group sees.
+-- A group-added row has group_id set and is visible to, and editable by, that group only.
+CREATE TABLE IF NOT EXISTS stages (id TEXT PRIMARY KEY, festival_id TEXT NOT NULL REFERENCES festivals(id), name TEXT NOT NULL, location TEXT, group_id TEXT REFERENCES groups(id) ON DELETE CASCADE, created_by TEXT REFERENCES users(id));
 CREATE TABLE IF NOT EXISTS artists (id TEXT PRIMARY KEY, name TEXT NOT NULL, spotify_id TEXT);
-CREATE TABLE IF NOT EXISTS performances (id TEXT PRIMARY KEY, festival_id TEXT NOT NULL REFERENCES festivals(id), artist_id TEXT NOT NULL REFERENCES artists(id), stage_id TEXT NOT NULL REFERENCES stages(id), start_time TEXT NOT NULL, end_time TEXT NOT NULL, CHECK(end_time > start_time));
+CREATE TABLE IF NOT EXISTS performances (id TEXT PRIMARY KEY, festival_id TEXT NOT NULL REFERENCES festivals(id), artist_id TEXT NOT NULL REFERENCES artists(id), stage_id TEXT NOT NULL REFERENCES stages(id), start_time TEXT NOT NULL, end_time TEXT NOT NULL, group_id TEXT REFERENCES groups(id) ON DELETE CASCADE, created_by TEXT REFERENCES users(id), CHECK(end_time > start_time));
 CREATE TABLE IF NOT EXISTS groups (id TEXT PRIMARY KEY, name TEXT NOT NULL, festival_id TEXT NOT NULL REFERENCES festivals(id), creator_id TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS group_members (group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id), joined_at TEXT NOT NULL, PRIMARY KEY(group_id,user_id));
 CREATE TABLE IF NOT EXISTS invitations (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, invited_user_id TEXT NOT NULL REFERENCES users(id), invited_by TEXT NOT NULL REFERENCES users(id), status TEXT NOT NULL CHECK(status IN ('pending','accepted','rejected')), created_at TEXT NOT NULL);

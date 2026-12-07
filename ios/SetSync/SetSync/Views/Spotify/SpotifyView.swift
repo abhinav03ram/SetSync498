@@ -120,6 +120,7 @@ struct SpotifyView: View {
                 let listening: [Artist] = try await store.repository.execute(APIRequest("spotify/artists"))
                 var query: [String: String] = [:]
                 if let festival = store.festival { query["festival_id"] = festival.id }
+                if let group = store.selectedGroupID { query["group_id"] = group }
                 recommendations = try await store.repository.execute(APIRequest("spotify/recommendations", query: query))
                 var seen = Set<String>()
                 artists = Array(listening.filter { seen.insert($0.spotifyId ?? $0.id).inserted }.prefix(50))

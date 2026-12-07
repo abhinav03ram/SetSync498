@@ -16,6 +16,7 @@ from base64 import urlsafe_b64encode
 from datetime import datetime, timezone
 from urllib.parse import urlencode
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
@@ -24,10 +25,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from . import config
 from .database import transaction
 from .dependencies import current_user, get_db, require_member
+from .lineup import visible
 from .schemas import (
-    Artist, ArtistPreference, ArtistPreferenceRequest, ExplanationResponse,
+    Artist, ArtistCreateRequest, ArtistPreference, ArtistPreferenceRequest, ExplanationResponse,
     Festival, FestivalCreateRequest, Performance, PerformanceCreateRequest,
     PerformanceUpdateRequest, SpotifyConnectResponse, SpotifyImportRequest, SpotifyConnectionStatus,
+    Stage, StageCreateRequest, StageUpdateRequest,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["festivals"])
@@ -147,6 +150,8 @@ def _festival(db, festival_id):
 PERFORMANCE_SELECT = """SELECT p.*, a.name AS artist_name, s.name AS stage_name FROM performances p
     LEFT JOIN artists a ON a.id=p.artist_id LEFT JOIN stages s ON s.id=p.stage_id"""
 
+PUBLISHED_READ_ONLY = "Published festival {} can't be changed; only ones your group added can"
+
 
 def _performance(db, performance_id):
     row = db.execute(PERFORMANCE_SELECT + " WHERE p.id=?", (str(performance_id),)).fetchone()
@@ -155,13 +160,81 @@ def _performance(db, performance_id):
     return row
 
 
-def _validate_performance(db, festival_id, artist_id, stage_id, start_time, end_time):
+def _group(db, group_id):
+    row = db.execute("SELECT * FROM groups WHERE id=?", (str(group_id),)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Group not found")
+    return row
+
+
+def _require_membership(db, group_id, user):
+    """For endpoints where group_id is an optional query parameter rather than a path segment."""
+    if not db.execute("SELECT 1 FROM group_members WHERE group_id=? AND user_id=?", (str(group_id), user["id"])).fetchone():
+        raise HTTPException(403, "Group membership required")
+
+
+def _owned(row, group, kind):
+    """Return `row` if this group added it; published rows are read-only, other groups' rows don't exist."""
+    if row["festival_id"] != group["festival_id"] or (row["group_id"] is not None and row["group_id"] != group["id"]):
+        raise HTTPException(404, f"{kind.capitalize()} not found")
+    if row["group_id"] is None:
+        raise HTTPException(403, PUBLISHED_READ_ONLY.format(kind + "s"))
+    return row
+
+
+def _group_stage(db, group, stage_id):
+    """A stage this group may schedule on: a published one or one it added."""
+    row = db.execute(f"SELECT * FROM stages s WHERE s.id=? AND s.festival_id=? AND {visible('s')}",
+                     (str(stage_id), group["festival_id"], group["id"])).fetchone()
+    if row is None:
+        raise HTTPException(422, "Stage must be on this group's festival lineup")
+    return row
+
+
+def _clock(value, zone):
+    return datetime.fromisoformat(value).astimezone(zone).strftime("%-I:%M %p").lower()
+
+
+def _check_performance(db, group, artist_id, stage_id, start_time, end_time, exclude_id=None):
+    """Validate a group-added set: real artist, usable stage, and no clash.
+
+    A stage can't host two sets at once and an artist can't play two at once,
+    checked against the published lineup and the group's own additions.
+    """
     if start_time.tzinfo is None or end_time.tzinfo is None or end_time <= start_time:
         raise HTTPException(422, "end_time must be after start_time and timestamps must include a timezone")
     if not db.execute("SELECT 1 FROM artists WHERE id=?", (str(artist_id),)).fetchone():
         raise HTTPException(404, "Artist not found")
-    if not db.execute("SELECT 1 FROM stages WHERE id=? AND festival_id=?", (str(stage_id), str(festival_id))).fetchone():
-        raise HTTPException(422, "Stage must belong to the performance festival")
+    _group_stage(db, group, stage_id)
+    zone = ZoneInfo(_festival(db, group["festival_id"])["timezone"] or "UTC")
+    clashes = db.execute(
+        "SELECT p.id, p.artist_id, p.stage_id, p.start_time, p.end_time, a.name AS artist, s.name AS stage "
+        "FROM performances p JOIN artists a ON a.id=p.artist_id JOIN stages s ON s.id=p.stage_id "
+        f"WHERE p.festival_id=? AND {visible('p')} AND (p.stage_id=? OR p.artist_id=?) AND p.id IS NOT ?",
+        (group["festival_id"], group["id"], str(stage_id), str(artist_id), str(exclude_id) if exclude_id else None))
+    for other in clashes:
+        if datetime.fromisoformat(other["start_time"]) < end_time and datetime.fromisoformat(other["end_time"]) > start_time:
+            when = f"{_clock(other['start_time'], zone)}–{_clock(other['end_time'], zone)}"
+            if other["stage_id"] == str(stage_id):
+                raise HTTPException(409, f"{other['stage']} already has {other['artist']} from {when}")
+            raise HTTPException(409, f"{other['artist']} is already playing {other['stage']} from {when}")
+
+
+def _follow_new_times(db, performance_id, old, start_time, end_time):
+    """Keep saved schedule items inside a set whose times changed.
+
+    Items that covered the whole set cover the whole new set; partial ones are
+    trimmed to fit, and dropped if nothing is left.
+    """
+    old_start, old_end = datetime.fromisoformat(old["start_time"]), datetime.fromisoformat(old["end_time"])
+    for item in db.execute("SELECT id, start_time, end_time FROM schedule_items WHERE performance_id=?", (str(performance_id),)).fetchall():
+        item_start, item_end = datetime.fromisoformat(item["start_time"]), datetime.fromisoformat(item["end_time"])
+        new_start = start_time if item_start <= old_start else max(item_start, start_time)
+        new_end = end_time if item_end >= old_end else min(item_end, end_time)
+        if new_end <= new_start:
+            db.execute("DELETE FROM schedule_items WHERE id=?", (item["id"],))
+        else:
+            db.execute("UPDATE schedule_items SET start_time=?, end_time=? WHERE id=?", (new_start.isoformat(), new_end.isoformat(), item["id"]))
 
 
 @router.get("/festivals", response_model=list[Festival])
@@ -185,27 +258,23 @@ def get_festival(festival_id: UUID, user=Depends(current_user), db=Depends(get_d
 
 @router.get("/festivals/{festival_id}/performances", response_model=list[Performance])
 def list_performances(festival_id: UUID, user=Depends(current_user), db=Depends(get_db)):
+    """The published lineup only. A group's view, with its additions, is /groups/{id}/performances."""
     _festival(db, festival_id)
-    return [_row(Performance, r) for r in db.execute(PERFORMANCE_SELECT + " WHERE p.festival_id=? ORDER BY p.start_time", (str(festival_id),))]
-
-
-@router.post("/festivals/{festival_id}/performances", response_model=Performance)
-def create_performance(festival_id: UUID, body: PerformanceCreateRequest, user=Depends(current_user), db=Depends(get_db)):
-    _festival(db, festival_id)
-    _validate_performance(db, festival_id, body.artist_id, body.stage_id, body.start_time, body.end_time)
-    ident = str(uuid4())
-    db.execute("INSERT INTO performances VALUES (?,?,?,?,?,?)", (ident, str(festival_id), str(body.artist_id), str(body.stage_id), body.start_time.isoformat(), body.end_time.isoformat()))
-    return _row(Performance, _performance(db, ident))
+    return [_row(Performance, r) for r in db.execute(PERFORMANCE_SELECT + " WHERE p.festival_id=? AND p.group_id IS NULL ORDER BY p.start_time", (str(festival_id),))]
 
 
 @router.get("/performances/search", response_model=list[Performance])
-def search_performances(q: str = Query(min_length=1), festival_id: UUID | None = None, user=Depends(current_user), db=Depends(get_db)):
+def search_performances(q: str = Query(min_length=1), festival_id: UUID | None = None, group_id: UUID | None = None, user=Depends(current_user), db=Depends(get_db)):
+    """Search the published lineup, plus the group's additions when group_id is given."""
+    if group_id is not None:
+        _group(db, group_id)
+        _require_membership(db, group_id, user)
     term = f"%{q.casefold()}%"
-    sql = """SELECT p.*, a.name AS artist_name, s.name AS stage_name FROM performances p JOIN artists a ON a.id=p.artist_id
+    sql = f"""SELECT p.*, a.name AS artist_name, s.name AS stage_name FROM performances p JOIN artists a ON a.id=p.artist_id
              JOIN stages s ON s.id=p.stage_id JOIN festivals f ON f.id=p.festival_id
-             WHERE (lower(a.name) LIKE ? OR lower(s.name) LIKE ? OR lower(coalesce(s.location,'')) LIKE ?
+             WHERE {visible('p')} AND (lower(a.name) LIKE ? OR lower(s.name) LIKE ? OR lower(coalesce(s.location,'')) LIKE ?
              OR lower(coalesce(f.location,'')) LIKE ? OR lower(p.start_time) LIKE ? OR lower(coalesce(f.start_date,'')) LIKE ?)"""
-    args = [term] * 6
+    args = [str(group_id) if group_id else None] + [term] * 6
     if festival_id:
         sql += " AND p.festival_id=?"
         args.append(str(festival_id))
@@ -213,21 +282,45 @@ def search_performances(q: str = Query(min_length=1), festival_id: UUID | None =
     return [_row(Performance, r) for r in db.execute(sql, args)]
 
 
-@router.patch("/performances/{performance_id}", response_model=Performance)
-def update_performance(performance_id: UUID, body: PerformanceUpdateRequest, user=Depends(current_user), db=Depends(get_db)):
-    old = _performance(db, performance_id)
+@router.get("/groups/{group_id}/performances", response_model=list[Performance])
+def list_group_performances(group_id: UUID, user=Depends(require_member), db=Depends(get_db)):
+    """The group's lineup: the published festival lineup plus sets this group added."""
+    group = _group(db, group_id)
+    return [_row(Performance, r) for r in db.execute(
+        PERFORMANCE_SELECT + f" WHERE p.festival_id=? AND {visible('p')} ORDER BY p.start_time", (group["festival_id"], group["id"]))]
+
+
+@router.post("/groups/{group_id}/performances", response_model=Performance)
+def create_group_performance(group_id: UUID, body: PerformanceCreateRequest, user=Depends(require_member), db=Depends(get_db)):
+    group = _group(db, group_id)
+    _check_performance(db, group, body.artist_id, body.stage_id, body.start_time, body.end_time)
+    ident = str(uuid4())
+    db.execute("INSERT INTO performances(id,festival_id,artist_id,stage_id,start_time,end_time,group_id,created_by) VALUES (?,?,?,?,?,?,?,?)",
+               (ident, group["festival_id"], str(body.artist_id), str(body.stage_id), body.start_time.isoformat(), body.end_time.isoformat(), group["id"], user["id"]))
+    return _row(Performance, _performance(db, ident))
+
+
+@router.patch("/groups/{group_id}/performances/{performance_id}", response_model=Performance)
+def update_group_performance(group_id: UUID, performance_id: UUID, body: PerformanceUpdateRequest, user=Depends(require_member), db=Depends(get_db)):
+    group = _group(db, group_id)
+    old = _owned(_performance(db, performance_id), group, "performance")
     artist_id = body.artist_id or old["artist_id"]
     stage_id = body.stage_id or old["stage_id"]
     start_time = body.start_time or datetime.fromisoformat(old["start_time"])
     end_time = body.end_time or datetime.fromisoformat(old["end_time"])
-    _validate_performance(db, old["festival_id"], artist_id, stage_id, start_time, end_time)
-    db.execute("UPDATE performances SET artist_id=?,stage_id=?,start_time=?,end_time=? WHERE id=?", (str(artist_id), str(stage_id), start_time.isoformat(), end_time.isoformat(), str(performance_id)))
+    _check_performance(db, group, artist_id, stage_id, start_time, end_time, exclude_id=performance_id)
+    db.execute("UPDATE performances SET artist_id=?,stage_id=?,start_time=?,end_time=? WHERE id=?",
+               (str(artist_id), str(stage_id), start_time.isoformat(), end_time.isoformat(), str(performance_id)))
+    _follow_new_times(db, performance_id, old, start_time, end_time)
     return _row(Performance, _performance(db, performance_id))
 
 
-@router.delete("/performances/{performance_id}", response_model=None)
-def delete_performance(performance_id: UUID, user=Depends(current_user), db=Depends(get_db)):
-    _performance(db, performance_id)
+@router.delete("/groups/{group_id}/performances/{performance_id}", response_model=None)
+def delete_group_performance(group_id: UUID, performance_id: UUID, user=Depends(require_member), db=Depends(get_db)):
+    """Delete a set this group added, removing it from the group's saved plans first."""
+    group = _group(db, group_id)
+    _owned(_performance(db, performance_id), group, "performance")
+    db.execute("DELETE FROM schedule_items WHERE performance_id=? AND schedule_id IN (SELECT id FROM schedules WHERE group_id=?)", (str(performance_id), group["id"]))
     try:
         db.execute("DELETE FROM performances WHERE id=?", (str(performance_id),))
     except sqlite3.IntegrityError as exc:
@@ -237,18 +330,115 @@ def delete_performance(performance_id: UUID, user=Depends(current_user), db=Depe
     return None
 
 
-def _group(db, group_id):
-    row = db.execute("SELECT * FROM groups WHERE id=?", (str(group_id),)).fetchone()
+def _stage_name_taken(db, group, name, exclude_id=None):
+    return db.execute(
+        f"SELECT 1 FROM stages s WHERE s.festival_id=? AND {visible('s')} AND lower(trim(s.name))=? AND s.id IS NOT ?",
+        (group["festival_id"], group["id"], name.casefold(), str(exclude_id) if exclude_id else None)).fetchone() is not None
+
+
+@router.get("/groups/{group_id}/stages", response_model=list[Stage])
+def list_group_stages(group_id: UUID, user=Depends(require_member), db=Depends(get_db)):
+    """The festival's published stages plus stages this group added."""
+    group = _group(db, group_id)
+    return [_row(Stage, r) for r in db.execute(
+        f"SELECT * FROM stages s WHERE s.festival_id=? AND {visible('s')} ORDER BY s.name COLLATE NOCASE", (group["festival_id"], group["id"]))]
+
+
+@router.post("/groups/{group_id}/stages", response_model=Stage)
+def create_group_stage(group_id: UUID, body: StageCreateRequest, user=Depends(require_member), db=Depends(get_db)):
+    group = _group(db, group_id)
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(422, "Stage name can't be blank")
+    if _stage_name_taken(db, group, name):
+        raise HTTPException(409, f"There is already a stage named {name}")
+    ident = str(uuid4())
+    db.execute("INSERT INTO stages(id,festival_id,name,location,group_id,created_by) VALUES (?,?,?,?,?,?)",
+               (ident, group["festival_id"], name, (body.location or "").strip() or None, group["id"], user["id"]))
+    return _row(Stage, db.execute("SELECT * FROM stages WHERE id=?", (ident,)).fetchone())
+
+
+def _stage(db, stage_id):
+    row = db.execute("SELECT * FROM stages WHERE id=?", (str(stage_id),)).fetchone()
     if row is None:
-        raise HTTPException(404, "Group not found")
+        raise HTTPException(404, "Stage not found")
     return row
+
+
+@router.patch("/groups/{group_id}/stages/{stage_id}", response_model=Stage)
+def update_group_stage(group_id: UUID, stage_id: UUID, body: StageUpdateRequest, user=Depends(require_member), db=Depends(get_db)):
+    group = _group(db, group_id)
+    old = _owned(_stage(db, stage_id), group, "stage")
+    name = body.name.strip() if body.name is not None else old["name"]
+    if not name:
+        raise HTTPException(422, "Stage name can't be blank")
+    if _stage_name_taken(db, group, name, exclude_id=stage_id):
+        raise HTTPException(409, f"There is already a stage named {name}")
+    location = (body.location or "").strip() or None if "location" in body.model_fields_set else old["location"]
+    db.execute("UPDATE stages SET name=?, location=? WHERE id=?", (name, location, str(stage_id)))
+    return _row(Stage, _stage(db, stage_id))
+
+
+@router.delete("/groups/{group_id}/stages/{stage_id}", response_model=None)
+def delete_group_stage(group_id: UUID, stage_id: UUID, user=Depends(require_member), db=Depends(get_db)):
+    group = _group(db, group_id)
+    _owned(_stage(db, stage_id), group, "stage")
+    used = db.execute("SELECT count(*) FROM performances WHERE stage_id=?", (str(stage_id),)).fetchone()[0]
+    if used:
+        raise HTTPException(409, f"Move or delete the {used} performance{'s' if used != 1 else ''} on this stage first")
+    db.execute("DELETE FROM stages WHERE id=?", (str(stage_id),))
+    return None
+
+
+def _like(text):
+    """A LIKE pattern matching `text` anywhere, with % and _ taken literally."""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+# Artists are shared by every festival and group: an artist row is only a name,
+# and it reaches a lineup only through a performance.
+ARTIST_ORDER = "(EXISTS (SELECT 1 FROM performances p WHERE p.artist_id=a.id)) DESC, a.name COLLATE NOCASE, a.id"
+
+
+@router.get("/artists", response_model=list[Artist])
+def search_artists(q: str = Query(min_length=1, max_length=200), limit: int = Query(default=20, ge=1, le=50), user=Depends(current_user), db=Depends(get_db)):
+    """Artists whose name contains `q`, exact and prefix matches first, one per name."""
+    needle = q.strip().casefold()
+    rows = db.execute(
+        "SELECT a.* FROM artists a WHERE lower(a.name) LIKE ? ESCAPE '\\' ORDER BY "
+        "CASE WHEN lower(trim(a.name))=? THEN 0 WHEN lower(a.name) LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END, " + ARTIST_ORDER,
+        (_like(needle), needle, _like(needle)[1:]))
+    result, seen = [], set()
+    for row in rows:
+        key = row["name"].strip().casefold()
+        if key not in seen:
+            seen.add(key)
+            result.append(_row(Artist, row))
+        if len(result) == limit:
+            break
+    return result
+
+
+@router.post("/artists", response_model=Artist)
+def create_artist(body: ArtistCreateRequest, user=Depends(current_user), db=Depends(get_db)):
+    """Return the artist with this name (ignoring case and outer spaces), creating it if needed."""
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(422, "Artist name can't be blank")
+    found = db.execute("SELECT a.* FROM artists a WHERE lower(trim(a.name))=? ORDER BY " + ARTIST_ORDER, (name.casefold(),)).fetchone()
+    if found:
+        return _row(Artist, found)
+    ident = str(uuid4())
+    db.execute("INSERT INTO artists(id,name,spotify_id) VALUES (?,?,NULL)", (ident, name))
+    return _row(Artist, db.execute("SELECT * FROM artists WHERE id=?", (ident,)).fetchone())
 
 
 def _artist_in_group_festival(db, group_id, artist_id):
     group = _group(db, group_id)
     if not db.execute("SELECT 1 FROM artists WHERE id=?", (str(artist_id),)).fetchone():
         raise HTTPException(404, "Artist not found")
-    if not db.execute("SELECT 1 FROM performances WHERE festival_id=? AND artist_id=?", (group["festival_id"], str(artist_id))).fetchone():
+    if not db.execute(f"SELECT 1 FROM performances p WHERE p.festival_id=? AND p.artist_id=? AND {visible('p')}", (group["festival_id"], str(artist_id), group["id"])).fetchone():
         raise HTTPException(422, "Artist is not on this group's festival lineup")
     return group
 
@@ -350,20 +540,24 @@ def spotify_import(body: SpotifyImportRequest, user=Depends(current_user), db=De
 
 
 @router.get("/spotify/recommendations", response_model=list[Artist])
-def spotify_recommendations(festival_id: UUID | None = None, user=Depends(current_user), db=Depends(get_db)):
+def spotify_recommendations(festival_id: UUID | None = None, group_id: UUID | None = None, user=Depends(current_user), db=Depends(get_db)):
     # Match only this account's listening data, preserving the festival's internal
     # artist ID so saved preferences target the correct lineup artist.
+    # Lineups are the published sets, plus the group's own when group_id is given.
+    if group_id is not None:
+        _group(db, group_id)
+        _require_membership(db, group_id, user)
     data = _authorized_api_get(db, user["id"], "/me/top/artists", {"limit": 50, "time_range": "medium_term"})
     spotify_artists = data.get("items", [])
     _sync_artists(db, spotify_artists)
     by_id = {a["id"]: a for a in spotify_artists if a.get("id")}
     by_name = {a['name'].strip().casefold(): a for a in spotify_artists if a.get('name') and a.get('id')}
-    sql = "SELECT DISTINCT a.* FROM artists a JOIN performances p ON p.artist_id=a.id"
-    params = ()
+    sql = f"SELECT DISTINCT a.* FROM artists a JOIN performances p ON p.artist_id=a.id WHERE {visible('p')}"
+    params = (str(group_id) if group_id else None,)
     if festival_id is not None:
         _festival(db, festival_id)
-        sql += " WHERE p.festival_id=?"
-        params = (str(festival_id),)
+        sql += " AND p.festival_id=?"
+        params += (str(festival_id),)
     result = []
     for row in db.execute(sql + " ORDER BY a.name", params):
         match = by_id.get(row['spotify_id']) or by_name.get(row['name'].strip().casefold())

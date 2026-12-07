@@ -25,6 +25,23 @@ actor MockRepository: SetSyncRepository {
         let data = try JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed])
         return try APIClient.decoder().decode(T.self, from: data)
     }
+    /// Published rows (no group_id) are shared; a group's additions are visible to that group only.
+    private static func visible(_ row: [String: Any], to group: String?) -> Bool {
+        guard let owner = row["group_id"] as? String else { return true }
+        return owner == group
+    }
+    /// Mirrors the server: a stage can't host two sets at once, nor an artist play two.
+    private static func clash(_ set: [String: Any], in lineup: [[String: Any]]) -> String? {
+        guard let start = FestivalClock.date(set["start_time"] as? String ?? ""), let end = FestivalClock.date(set["end_time"] as? String ?? "") else { return "Enter a start and end time" }
+        guard end > start else { return "End time must be after start time." }
+        for other in lineup where other["id"] as? String != set["id"] as? String {
+            guard let s = FestivalClock.date(other["start_time"] as? String ?? ""), let e = FestivalClock.date(other["end_time"] as? String ?? ""), s < end, e > start else { continue }
+            let when = FestivalClock.range(other["start_time"] as? String ?? "", other["end_time"] as? String ?? "")
+            if other["stage_id"] as? String == set["stage_id"] as? String { return "\(other["stage_name"] as? String ?? "That stage") already has \(other["artist_name"] as? String ?? "a set") from \(when)" }
+            if other["artist_id"] as? String == set["artist_id"] as? String { return "\(other["artist_name"] as? String ?? "That artist") is already playing \(other["stage_name"] as? String ?? "another stage") from \(when)" }
+        }
+        return nil
+    }
     private func route(_ r: APIRequest) throws -> Any {
         let parts = r.path.split(separator: "/").map(String.init)
         let body: [String: Any]
@@ -48,24 +65,28 @@ actor MockRepository: SetSyncRepository {
         }
         if parts.first == "festivals", parts.count >= 2 {
             if parts.count == 2 { return try one("festivals", "id", parts[1]) }
-            if r.method == "POST" {
-                var row = body; row["id"] = id; row["festival_id"] = parts[1]
-                row["artist_name"] = DemoFixture.artists[body["artist_id"] as? String ?? ""]
-                row["stage_name"] = DemoFixture.stages[body["stage_id"] as? String ?? ""]
-                tables["performances", default: []].append(row); return row
-            }
-            return rows("performances", "festival_id", parts[1])
+            // Like the server: the published lineup only, never a group's additions.
+            return rows("performances", "festival_id", parts[1]).filter { Self.visible($0, to: nil) }
         }
         if r.path == "performances/search" {
             let q = r.query["q", default: ""].lowercased()
             return tables["performances", default: []].filter { row in
-                (r.query["festival_id"] == nil || row["festival_id"] as? String == r.query["festival_id"]) && ((row["artist_name"] as? String ?? "").lowercased().contains(q) || (row["stage_name"] as? String ?? "").lowercased().contains(q))
+                Self.visible(row, to: r.query["group_id"]) && (r.query["festival_id"] == nil || row["festival_id"] as? String == r.query["festival_id"]) && ((row["artist_name"] as? String ?? "").lowercased().contains(q) || (row["stage_name"] as? String ?? "").lowercased().contains(q))
             }
         }
-        if parts.first == "performances", parts.count == 2 {
-            if r.method == "DELETE" { tables["performances"]?.removeAll { $0["id"] as? String == parts[1] }; return NSNull() }
-            guard let index = tables["performances"]?.firstIndex(where: { $0["id"] as? String == parts[1] }) else { throw fail("Performance not found") }
-            tables["performances"]![index].merge(body) { _, new in new }; return tables["performances"]![index]
+        if r.path == "artists" {
+            if r.method == "POST" {
+                guard let name = (body["name"] as? String)?.nonempty else { throw fail("Artist name can't be blank") }
+                if let found = tables["artists", default: []].first(where: { ($0["name"] as? String ?? "").lowercased() == name.lowercased() }) { return found }
+                let row: [String: Any] = ["id": id, "name": name, "spotify_id": NSNull()]
+                tables["artists", default: []].append(row); return row
+            }
+            let q = r.query["q", default: ""].trimmingCharacters(in: .whitespaces).lowercased()
+            return tables["artists", default: []].filter { ($0["name"] as? String ?? "").lowercased().contains(q) }
+                .sorted { a, b in
+                    let (x, y) = ((a["name"] as? String ?? "").lowercased(), (b["name"] as? String ?? "").lowercased())
+                    return (x.hasPrefix(q) ? 0 : 1, x) < (y.hasPrefix(q) ? 0 : 1, y)
+                }
         }
         if r.path == "groups" {
             if r.method == "POST" {
@@ -104,6 +125,56 @@ actor MockRepository: SetSyncRepository {
         if parts.count == 2 { return try one("groups", "id", group) }
         let area = parts[2]
         switch area {
+        case "performances":
+            let festival = try one("groups", "id", group)["festival_id"] as? String ?? ""
+            if parts.count == 3, r.method == "GET" { return rows("performances", "festival_id", festival).filter { Self.visible($0, to: group) } }
+            var row: [String: Any] = [:]
+            var index: Int?
+            if parts.count == 4 {
+                index = tables["performances"]?.firstIndex(where: { $0["id"] as? String == parts[3] && Self.visible($0, to: group) })
+                guard let index else { throw fail("Performance not found") }
+                guard tables["performances"]![index]["group_id"] as? String == group else { throw fail("Published festival performances can't be changed; only ones your group added can") }
+                if r.method == "DELETE" {
+                    tables["performances"]!.remove(at: index)
+                    for key in tables.keys where key.hasPrefix("personal-") { tables[key]!.removeAll { $0["performance_id"] as? String == parts[3] } }
+                    for i in tables["schedules", default: []].indices { tables["schedules"]![i]["items"] = (tables["schedules"]![i]["items"] as? [[String: Any]] ?? []).filter { $0["performance_id"] as? String != parts[3] } }
+                    return NSNull()
+                }
+                row = tables["performances"]![index]
+            } else {
+                row = ["id": id, "festival_id": festival, "group_id": group, "created_by": DemoFixture.userID]
+            }
+            row.merge(body) { _, new in new }
+            let artist = row["artist_id"] as? String ?? "", stage = row["stage_id"] as? String ?? ""
+            guard let stageRow = tables["stages", default: []].first(where: { $0["id"] as? String == stage && Self.visible($0, to: group) }) else { throw fail("Stage must be on this group's festival lineup") }
+            guard let artistRow = tables["artists", default: []].first(where: { $0["id"] as? String == artist }) else { throw fail("Artist not found") }
+            if let clash = Self.clash(row, in: rows("performances", "festival_id", festival).filter { Self.visible($0, to: group) }) { throw fail(clash) }
+            row["artist_name"] = artistRow["name"]; row["stage_name"] = stageRow["name"]
+            if let index { tables["performances"]![index] = row } else { tables["performances", default: []].append(row) }
+            return row
+        case "stages":
+            let festival = try one("groups", "id", group)["festival_id"] as? String ?? ""
+            let visibleStages = rows("stages", "festival_id", festival).filter { Self.visible($0, to: group) }
+            if parts.count == 3, r.method == "GET" { return visibleStages.sorted { ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "") } }
+            func taken(_ name: String, except: String?) -> Bool { visibleStages.contains { ($0["name"] as? String ?? "").lowercased() == name.lowercased() && $0["id"] as? String != except } }
+            if parts.count == 3 {
+                guard let name = (body["name"] as? String)?.nonempty else { throw fail("Stage name can't be blank") }
+                guard !taken(name, except: nil) else { throw fail("There is already a stage named \(name)") }
+                let row: [String: Any] = ["id": id, "festival_id": festival, "name": name, "location": body["location"] ?? NSNull(), "group_id": group, "created_by": DemoFixture.userID]
+                tables["stages", default: []].append(row); return row
+            }
+            guard let index = tables["stages"]?.firstIndex(where: { $0["id"] as? String == parts[3] && Self.visible($0, to: group) }) else { throw fail("Stage not found") }
+            guard tables["stages"]![index]["group_id"] as? String == group else { throw fail("Published festival stages can't be changed; only ones your group added can") }
+            if r.method == "DELETE" {
+                let used = rows("performances", "stage_id", parts[3]).count
+                guard used == 0 else { throw fail("Move or delete the \(used) performance\(used == 1 ? "" : "s") on this stage first") }
+                tables["stages"]!.remove(at: index); return NSNull()
+            }
+            if let name = (body["name"] as? String)?.nonempty {
+                guard !taken(name, except: parts[3]) else { throw fail("There is already a stage named \(name)") }
+                tables["stages"]![index]["name"] = name
+            }
+            return tables["stages"]![index]
         case "meetup-proposals":
             if parts.count == 3 { return rows("proposals", "group_id", group) }
             guard parts.last == "respond", let index = tables["proposals"]?.firstIndex(where: { $0["id"] as? String == parts[3] && $0["group_id"] as? String == group }) else { throw fail("Proposal not found") }
@@ -245,6 +316,8 @@ enum DemoFixture {
             "users": people.sorted { $0.key < $1.key }.map { ["id": $0.key, "name": $0.value, "email": $0.value.lowercased()+"@example.com", "created_at": now] },
             "festivals": [["id": festivalID, "name": "Electric Forest", "location": "Rothbury, MI · fictional sample lineup", "start_date": "2026-11-13", "end_date": "2026-11-14", "timezone": "America/Detroit"]],
             "performances": performances,
+            "stages": stages.sorted { $0.key < $1.key }.map { ["id": $0.key, "festival_id": festivalID, "name": $0.value, "location": NSNull()] },
+            "artists": artists.sorted { $0.key < $1.key }.map { ["id": $0.key, "name": $0.value, "spotify_id": NSNull()] },
             "groups": [["id": groupID, "name": "Forest Crew", "festival_id": festivalID, "creator_id": userID, "created_at": now]],
             "members": people.sorted { $0.key < $1.key }.map { ["group_id": groupID, "user_id": $0.key, "joined_at": now, "name": $0.value] },
             "preferences": [31,33,36].map { ["id": id(100+$0), "group_id": groupID, "user_id": userID, "artist_id": id($0), "priority": "must_see"] },

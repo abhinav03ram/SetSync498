@@ -10,7 +10,10 @@ final class AppStore {
     var groups: [Group] = [] { didSet { syncFestivalClock() } }
     var selectedGroupID: String? { didSet { syncFestivalClock() } }
     var browsingFestivalID: String? { didSet { syncFestivalClock() } }
+    /// The selected group's lineup: the published festival sets plus sets the group added.
     var performances: [Performance] = []
+    /// Stages the selected group can schedule on: published ones plus ones it added.
+    var stages: [Stage] = []
     var members: [GroupMember] = []
     var preferences: [ArtistPreference] = []
     var invitations: [Invitation] = []
@@ -50,6 +53,10 @@ final class AppStore {
     /// Show times in the zone of the festival being viewed, so "6 pm" at the festival reads as 6 pm.
     private func syncFestivalClock() { FestivalClock.zone = FestivalClock.zone(for: festival) }
     var isOrganizer: Bool { group?.creatorId == user?.id }
+    /// Any group member can add sets to the group's own lineup.
+    var canAddPerformances: Bool { selectedGroupID != nil }
+    /// Published sets are read-only; a set a group added can be changed by that group's members.
+    func canEdit(_ performance: Performance) -> Bool { performance.groupId != nil && performance.groupId == selectedGroupID }
     var activeSchedule: Schedule? { schedules.first(where: \.isActive) }
     var groupItems: [ScheduleItem] { activeSchedule?.items ?? [] }
     var visibleItems: [ScheduleItem] { (scope == .mine ? personalItems : groupItems).sorted { FestivalClock.before($0.startTime, $1.startTime) } }
@@ -59,7 +66,7 @@ final class AppStore {
     var myPreferences: [ArtistPreference] { preferences.filter { $0.userId == user?.id } }
     var groupPath: String { "groups/\(selectedGroupID ?? "")" }
     func artist(_ id: String) -> String { artistNames[id] ?? performances.first(where: { $0.artistId == id })?.artistName ?? "Artist · \(id.shortID)" }
-    func stage(_ id: String) -> String { stageNames[id] ?? performances.first(where: { $0.stageId == id })?.stageName ?? "Stage · \(id.shortID)" }
+    func stage(_ id: String) -> String { stageNames[id] ?? stages.first(where: { $0.id == id })?.name ?? performances.first(where: { $0.stageId == id })?.stageName ?? "Stage · \(id.shortID)" }
     func person(_ id: String) -> String { id == user?.id ? (user?.name ?? "You") : userNames[id] ?? members.first(where: { $0.userId == id })?.name ?? "Member · \(id.shortID)" }
     func priority(_ id: String) -> Priority? { myPreferences.first(where: { $0.artistId == id }).flatMap { Priority(rawValue: $0.priority) } }
     func performance(_ item: ScheduleItem) -> Performance? { performances.first { $0.id == item.performanceId } }
@@ -92,7 +99,7 @@ final class AppStore {
     }
     func signOut() async {
         await repository.setToken(nil); authenticated = false
-        preferenceConfirmation = nil; user = nil; groups = []; festivals = []; members = []; performances = []; preferences = []; schedules = []; personalItems = []; meetups = []; meetupProposals = []; invitations = []; sentInvitations = []; constraints = []; options = []; selectedGroupID = nil; browsingFestivalID = nil; errorMessage = nil; notice = nil; offline = false; savedAt = nil; meetupReplies = [:]
+        preferenceConfirmation = nil; user = nil; groups = []; festivals = []; members = []; performances = []; stages = []; preferences = []; schedules = []; personalItems = []; meetups = []; meetupProposals = []; invitations = []; sentInvitations = []; constraints = []; options = []; selectedGroupID = nil; browsingFestivalID = nil; errorMessage = nil; notice = nil; offline = false; savedAt = nil; meetupReplies = [:]
         if !isDemo { artistNames = [:]; stageNames = [:]; userNames = [:] }
         try? FileManager.default.removeItem(at: cacheURL)
     }
@@ -113,10 +120,17 @@ final class AppStore {
         // Never show a previous group's private plan under the new group title.
         clearSelection(); try await loadSelection()
     }
-    private func clearSelection() { preferenceConfirmation = nil; performances = []; members = []; preferences = []; schedules = []; personalItems = []; meetups = []; meetupProposals = []; constraints = []; options = []; sentInvitations = []; meetupReplies = [:] }
+    private func clearSelection() { preferenceConfirmation = nil; performances = []; stages = []; members = []; preferences = []; schedules = []; personalItems = []; meetups = []; meetupProposals = []; constraints = []; options = []; sentInvitations = []; meetupReplies = [:] }
     func loadSelection() async throws {
-        if let festivalID = festival?.id { performances = try await repository.performances(festivalID: festivalID) }
-        guard selectedGroupID != nil else { return }
+        guard let groupID = selectedGroupID else {
+            // Browsing without a group: only the published lineup exists.
+            if let festivalID = festival?.id { performances = try await repository.performances(festivalID: festivalID) }
+            stages = []
+            return
+        }
+        async let lineup: [Performance] = repository.execute(APIRequest("groups/\(groupID)/performances"))
+        async let groupStages: [Stage] = repository.execute(APIRequest("groups/\(groupID)/stages"))
+        (performances, stages) = try await (lineup, groupStages)
         let path = groupPath
         async let ms: [GroupMember] = repository.execute(APIRequest(path + "/members"))
         async let ps: [ArtistPreference] = repository.execute(APIRequest(path + "/preferences"))
@@ -191,22 +205,49 @@ final class AppStore {
         preferenceConfirmation = nil
         notice = "Preference change undone"
     }
+    /// Adds a set to the selected group's lineup, or edits one the group added.
+    /// Other groups at the same festival never see it.
     func savePerformance(existing: Performance?, artistID: String, stageID: String, start: Date, end: Date) async throws {
         try requireOnline()
         guard end > start else { throw APIError(code: "validation", message: "End time must be after start time.") }
-        let result: Performance
+        guard selectedGroupID != nil else { throw APIError(code: "group", message: "Choose a group before adding performances.") }
         if let existing {
-            result = try await repository.execute(try .write("performances/" + existing.id, method: "PATCH", PerformanceUpdateRequest(artistId: artistID, stageId: stageID, startTime: FestivalClock.iso(start), endTime: FestivalClock.iso(end))))
+            guard canEdit(existing) else { throw APIError(code: "permission", message: "Published festival performances can’t be changed.") }
+            let _: Performance = try await repository.execute(try .write(groupPath + "/performances/" + existing.id, method: "PATCH", PerformanceUpdateRequest(artistId: artistID, stageId: stageID, startTime: FestivalClock.iso(start), endTime: FestivalClock.iso(end))))
+            // New times move saved plan items on the server; reload so plans match.
+            try await loadSelection()
         } else {
-            guard let festival else { return }
-            result = try await repository.execute(try .write("festivals/\(festival.id)/performances", PerformanceCreateRequest(artistId: artistID, stageId: stageID, startTime: FestivalClock.iso(start), endTime: FestivalClock.iso(end))))
+            let result: Performance = try await repository.execute(try .write(groupPath + "/performances", PerformanceCreateRequest(artistId: artistID, stageId: stageID, startTime: FestivalClock.iso(start), endTime: FestivalClock.iso(end))))
+            performances.removeAll { $0.id == result.id }; performances.append(result)
         }
-        performances.removeAll { $0.id == result.id }; performances.append(result); notice = "Performance saved"
+        notice = "Performance saved for your group"
     }
     func deletePerformance(_ performance: Performance) async throws {
         try requireOnline()
-        let _: EmptyResponse = try await repository.execute(APIRequest("performances/" + performance.id, method: "DELETE"))
-        performances.removeAll { $0.id == performance.id }; notice = "Performance deleted"
+        guard canEdit(performance) else { throw APIError(code: "permission", message: "Published festival performances can’t be deleted.") }
+        let _: EmptyResponse = try await repository.execute(APIRequest(groupPath + "/performances/" + performance.id, method: "DELETE"))
+        // The server also removes it from the group's plans.
+        try await loadSelection(); notice = "Performance deleted"
+    }
+    /// Adds a stage only the selected group can see and schedule on.
+    func createStage(name: String) async throws -> Stage {
+        try requireOnline()
+        guard let name = name.nonempty else { throw APIError(code: "validation", message: "Enter a stage name.") }
+        let created: Stage = try await repository.execute(try .write(groupPath + "/stages", StageCreateRequest(name: name)))
+        stages.removeAll { $0.id == created.id }; stages.append(created)
+        stages.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        return created
+    }
+    func searchArtists(_ query: String) async throws -> [Artist] {
+        try await repository.execute(APIRequest("artists", query: ["q": query]))
+    }
+    /// The artist with this name, created if no artist has it yet.
+    func findOrCreateArtist(name: String) async throws -> Artist {
+        try requireOnline()
+        guard let name = name.nonempty else { throw APIError(code: "validation", message: "Enter an artist name.") }
+        let artist: Artist = try await repository.execute(try .write("artists", ArtistCreateRequest(name: name)))
+        artistNames[artist.id] = artist.name
+        return artist
     }
     func generate(aiText: String? = nil) async throws {
         try requireOnline()

@@ -17,11 +17,11 @@ def seed(path=None):
         # Databases seeded before festivals had a timezone got the 'UTC' default.
         db.execute("UPDATE festivals SET timezone='America/Detroit' WHERE id=?", (uid(10),))
         for i in range(2):
-            db.execute("INSERT OR IGNORE INTO stages VALUES (?,?,?,?)", (uid(20+i), uid(10), ["Grove", "Canopy"][i], "Demo grounds"))
+            db.execute("INSERT OR IGNORE INTO stages(id,festival_id,name,location) VALUES (?,?,?,?)", (uid(20+i), uid(10), ["Grove", "Canopy"][i], "Demo grounds"))
         for i,name in enumerate(["Nova", "Echo", "Lumen", "Vale", "Kestrel", "Harbor", "Mira Sol"]):
             db.execute("INSERT OR IGNORE INTO artists VALUES (?,?,?)", (uid(30+i), name, None))
             hour=14+i//2
-            db.execute("INSERT OR IGNORE INTO performances VALUES (?,?,?,?,?,?)", (uid(40+i), uid(10), uid(30+i), uid(20+i%2), f"2026-11-12T{hour}:00:00+00:00", f"2026-11-12T{hour+1}:00:00+00:00"))
+            db.execute("INSERT OR IGNORE INTO performances(id,festival_id,artist_id,stage_id,start_time,end_time) VALUES (?,?,?,?,?,?)", (uid(40+i), uid(10), uid(30+i), uid(20+i%2), f"2026-11-12T{hour}:00:00+00:00", f"2026-11-12T{hour+1}:00:00+00:00"))
         db.execute("INSERT OR IGNORE INTO groups VALUES (?,?,?,?,?)", (uid(50), "Forest Crew", uid(10), uid(1), now))
         for i in range(1,5):
             db.execute("INSERT OR IGNORE INTO group_members VALUES (?,?,?)", (uid(50), uid(i), now))

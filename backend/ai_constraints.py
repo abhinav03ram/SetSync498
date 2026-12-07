@@ -3,6 +3,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, Field, ValidationError, model_validator
 from .models import Model
 from . import scheduling_engine
+from .lineup import visible
 
 
 class ConstraintError(ValueError):
@@ -99,14 +100,14 @@ def times_in(params):
     return times
 
 
-def check_against_festival(db, festival, params):
-    """Make sure referenced artists, stages and times belong to this festival."""
+def check_against_festival(db, festival, params, group_id=None):
+    """Make sure referenced artists, stages and times are on this group's festival lineup."""
     if isinstance(params, ArtistParams):
-        row = db.execute("SELECT 1 FROM performances WHERE festival_id=? AND artist_id=?", (festival["id"], str(params.artist_id))).fetchone()
+        row = db.execute(f"SELECT 1 FROM performances p WHERE p.festival_id=? AND p.artist_id=? AND {visible('p')}", (festival["id"], str(params.artist_id), group_id)).fetchone()
         if row is None:
             raise ConstraintError("That artist is not performing at this group's festival")
     if isinstance(params, StageParams):
-        row = db.execute("SELECT 1 FROM stages WHERE festival_id=? AND id=?", (festival["id"], str(params.stage_id))).fetchone()
+        row = db.execute(f"SELECT 1 FROM stages s WHERE s.festival_id=? AND s.id=? AND {visible('s')}", (festival["id"], str(params.stage_id), group_id)).fetchone()
         if row is None:
             raise ConstraintError("That stage is not part of this group's festival")
     if festival["start_date"] is None or festival["end_date"] is None:
@@ -118,8 +119,11 @@ def check_against_festival(db, festival, params):
             raise ConstraintError(f"{moment.isoformat()} is outside the festival dates ({festival['start_date']} to {festival['end_date']})")
 
 
-def validate_constraint(db, festival, constraint_type, parameters_json):
-    """Validate a constraint and return its normalized parameters_json string."""
+def validate_constraint(db, festival, constraint_type, parameters_json, group_id=None):
+    """Validate a constraint and return its normalized parameters_json string.
+
+    `group_id` adds that group's own sets and stages to the published lineup.
+    """
     params = parse_parameters(constraint_type, parameters_json)
-    check_against_festival(db, festival, params)
+    check_against_festival(db, festival, params, group_id)
     return params.model_dump_json()

@@ -9,6 +9,7 @@ from .ai_parser import DEMO_NOTE, build_constraints, demo_parse, describe
 from .ai_llm import ProviderError, llm_configured, llm_parse
 from .ai_scheduling import get_scheduling_engine, load_scheduling_input
 from .ai_explain import explain_conflicts
+from .lineup import visible
 
 router = APIRouter(prefix="/api/v1", tags=["ai"], responses={501: {"model": APIError}})
 
@@ -31,14 +32,17 @@ def load_festival(db, festival_id):
     return festival
 
 
-def load_performances(db, festival_id, performance_ids):
-    """Fetch the given performances of this festival with artist and stage names, sorted by start."""
+def load_performances(db, festival_id, performance_ids, group_id=None):
+    """Fetch the given performances of this festival with artist and stage names, sorted by start.
+
+    Only published sets and those `group_id` added are found.
+    """
     performances = []
     for performance_id in performance_ids:
         row = db.execute(
             "SELECT p.id, a.name AS artist, s.name AS stage, p.start_time, p.end_time FROM performances p "
-            "JOIN artists a ON a.id=p.artist_id JOIN stages s ON s.id=p.stage_id WHERE p.id=? AND p.festival_id=?",
-            (str(performance_id), festival_id)).fetchone()
+            f"JOIN artists a ON a.id=p.artist_id JOIN stages s ON s.id=p.stage_id WHERE p.id=? AND p.festival_id=? AND {visible('p')}",
+            (str(performance_id), festival_id, group_id)).fetchone()
         if row is None:
             raise HTTPException(404, f"Performance {performance_id} is not part of this group's festival")
         performance = dict(row)
@@ -80,7 +84,7 @@ def parse_request(group_id: UUID, body: NaturalLanguageRequest, user=Depends(req
         raise HTTPException(422, "No supported request found. Try e.g. 'must see Nova', 'avoid Kestrel', 'leave by 9 pm'.")
     # Parsing only returns constraints for the user to confirm; nothing is saved here.
     try:
-        constraints = build_constraints(db, festival, user["id"], body.text, drafts)
+        constraints = build_constraints(db, festival, user["id"], body.text, drafts, group_id=group["id"])
     except ConstraintError as error:
         raise HTTPException(422, str(error))
     summary = "; ".join(describe(draft) for draft in drafts)
@@ -94,7 +98,7 @@ def create_constraint(group_id: UUID, body: ConstraintCreateRequest, user=Depend
     check_owner(group, user, owner_id)
     festival = load_festival(db, group["festival_id"])
     try:
-        parameters_json = validate_constraint(db, festival, body.type, body.parameters_json)
+        parameters_json = validate_constraint(db, festival, body.type, body.parameters_json, group_id=group["id"])
     except ConstraintError as error:
         raise HTTPException(422, str(error))
     constraint = SchedulingConstraint(id=uuid4(), group_id=group_id, user_id=body.user_id, type=body.type, parameters_json=parameters_json)
@@ -125,7 +129,7 @@ def suggest_schedules(group_id: UUID, body: NaturalLanguageRequest, user=Depends
     festival = load_festival(db, group["festival_id"])
     drafts, _ = drafts_from_text(body.text)
     try:
-        text_constraints = build_constraints(db, festival, user["id"], body.text, drafts)
+        text_constraints = build_constraints(db, festival, user["id"], body.text, drafts, group_id=group["id"])
     except ConstraintError as error:
         raise HTTPException(422, str(error))
     data = load_scheduling_input(db, group)
@@ -144,6 +148,6 @@ def suggest_schedules(group_id: UUID, body: NaturalLanguageRequest, user=Depends
 def explain_conflict(group_id: UUID, body: ConflictRequest, user=Depends(require_member), db=Depends(get_db)):
     group = load_group(db, group_id)
     festival = load_festival(db, group["festival_id"])
-    performances = load_performances(db, group["festival_id"], body.performance_ids)
+    performances = load_performances(db, group["festival_id"], body.performance_ids, group_id=group["id"])
     explanation = explain_conflicts(db, group["id"], performances, festival_zone(festival))
     return ExplanationResponse(explanation=explanation)

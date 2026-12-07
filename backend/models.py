@@ -25,6 +25,9 @@ class Stage(Model):
     festival_id: UUID
     name: str
     location: str | None = None
+    # None for the festival's published stages; set when a group added it.
+    group_id: UUID | None = None
+    created_by: UUID | None = None
 
 class Artist(Model):
     id: UUID
@@ -43,6 +46,10 @@ class Performance(Model):
     # backward compatible with clients that only read the IDs.
     artist_name: str | None = None
     stage_name: str | None = None
+    # None for the published lineup; set when a group added the set. Only
+    # that group sees it, and only its members may edit or delete it.
+    group_id: UUID | None = None
+    created_by: UUID | None = None
 
 class Group(Model):
     id: UUID

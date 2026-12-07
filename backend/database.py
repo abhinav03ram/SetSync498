@@ -22,6 +22,16 @@ def migrate(db):
     festival_columns = {row["name"] for row in db.execute("PRAGMA table_info(festivals)")}
     if "timezone" not in festival_columns:
         db.execute("ALTER TABLE festivals ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'")
+    # Group-added stages and performances. NULL group_id means a published
+    # (seeded) row that every group at the festival sees.
+    for table in ("stages", "performances"):
+        columns = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+        if "group_id" not in columns:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN group_id TEXT REFERENCES groups(id) ON DELETE CASCADE")
+        if "created_by" not in columns:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN created_by TEXT REFERENCES users(id)")
+        # Created here, not in schema.sql, because older files only get the column above.
+        db.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_group_id ON {table}(group_id)")
 
 @contextmanager
 def transaction(path=None):
