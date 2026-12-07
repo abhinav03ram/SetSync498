@@ -197,7 +197,7 @@ def test_parse_unknown_artist(client, login):
 
 def test_parse_ambiguous_day(client, login, db_path):
     with transaction(db_path) as db:
-        db.execute("INSERT INTO performances VALUES (?,?,?,?,?,?)", (uid(47), uid(10), NOVA, GROVE, "2026-11-13T15:00:00+00:00", "2026-11-13T16:00:00+00:00"))
+        db.execute("INSERT INTO performances(id,festival_id,artist_id,stage_id,start_time,end_time) VALUES (?,?,?,?,?,?)", (uid(47), uid(10), NOVA, GROVE, "2026-11-13T15:00:00+00:00", "2026-11-13T16:00:00+00:00"))
     login(MEMBER)
     response = parse(client, "leave by 9 pm")
     assert response.status_code == 422

@@ -47,6 +47,14 @@ class PerformanceUpdateRequest(Model):
     stage_id: UUID | None = None
     start_time: AwareDatetime | None = None
     end_time: AwareDatetime | None = None
+class StageCreateRequest(Model):
+    name: str = Field(min_length=1, max_length=100)
+    location: str | None = Field(default=None, max_length=200)
+class StageUpdateRequest(Model):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    location: str | None = Field(default=None, max_length=200)
+class ArtistCreateRequest(Model):
+    name: str = Field(min_length=1, max_length=200)
 class ArtistPreferenceRequest(Model):
     priority: Literal["must_see", "interested", "skip"]
 class ScheduleCreateRequest(Model):

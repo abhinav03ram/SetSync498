@@ -37,4 +37,4 @@ def test_protected_operations_require_authentication(client):
             response = client.request(method, url, **kwargs)
             assert response.status_code == 401, (method, url, response.text)
             count += 1
-    assert count == 49
+    assert count == 56

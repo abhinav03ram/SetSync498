@@ -45,37 +45,148 @@ def test_festival_timezone_is_stored_and_validated(client):
     assert client.post("/api/v1/festivals", json={"name": "Bad Fest", "timezone": "Mars/Olympus"}).status_code == 422
 
 
-def test_performance_create_edit_delete_and_search(client, db_path):
+GROUP, OTHER_GROUP, EVE = uid(50), uid(51), 5
+GRP = f"/api/v1/groups/{GROUP}"
+
+
+def add_other_group(db_path):
+    """Eve's group, going to the same seeded festival as Forest Crew."""
+    with transaction(db_path) as db:
+        db.execute("INSERT INTO users VALUES (?,?,?,?,?)", (uid(EVE), "Eve", "eve@example.com", "x", "2026-11-12T12:00:00+00:00"))
+        db.execute("INSERT INTO groups VALUES (?,?,?,?,?)", (OTHER_GROUP, "Other Crew", uid(10), uid(EVE), "2026-11-12T12:00:00+00:00"))
+        db.execute("INSERT INTO group_members VALUES (?,?,?)", (OTHER_GROUP, uid(EVE), "2026-11-12T12:00:00+00:00"))
+
+
+def add_set(client, artist, stage, start, end, group=GROUP):
+    return client.post(f"/api/v1/groups/{group}/performances", json={
+        "artist_id": artist, "stage_id": stage, "start_time": f"2026-11-12T{start}:00Z", "end_time": f"2026-11-12T{end}:00Z"})
+
+
+def test_artists_are_found_and_reused_by_name(client, db_path):
     seed(db_path)
     as_user(client)
-    festival, artist, stage = uid(10), uid(30), uid(20)
-    created = client.post(f"/api/v1/festivals/{festival}/performances", json={"artist_id": artist, "stage_id": stage, "start_time": "2026-11-13T18:00:00Z", "end_time": "2026-11-13T19:00:00Z"})
-    assert created.status_code == 200
+    created = client.post("/api/v1/artists", json={"name": "Local DJ"}).json()
+    assert client.post("/api/v1/artists", json={"name": "  local dj "}).json()["id"] == created["id"]
+    assert client.post("/api/v1/artists", json={"name": "nova"}).json()["id"] == uid(30)
+    assert client.post("/api/v1/artists", json={"name": "   "}).status_code == 422
+    assert [a["name"] for a in client.get("/api/v1/artists", params={"q": "LOCAL"}).json()] == ["Local DJ"]
+    # Exact and prefix matches come before matches inside the name.
+    client.post("/api/v1/artists", json={"name": "Supernova"})
+    assert [a["name"] for a in client.get("/api/v1/artists", params={"q": "nova"}).json()] == ["Nova", "Supernova"]
+    assert client.get("/api/v1/artists", params={"q": "%"}).json() == []
+
+
+def test_group_performance_is_private_to_its_group(client, db_path):
+    seed(db_path)
+    add_other_group(db_path)
+    as_user(client)
+    stage = client.post(f"{GRP}/stages", json={"name": "Side Tent"}).json()
+    assert stage["group_id"] == GROUP and stage["created_by"] == uid(1)
+    artist = client.post("/api/v1/artists", json={"name": "Local DJ"}).json()
+    created = add_set(client, artist["id"], stage["id"], "14:00", "15:00")
+    assert created.status_code == 200, created.text
     performance = created.json()
+    assert (performance["artist_name"], performance["stage_name"]) == ("Local DJ", "Side Tent")
+    assert (performance["group_id"], performance["created_by"]) == (GROUP, uid(1))
+
+    assert performance["id"] in [p["id"] for p in client.get(f"{GRP}/performances").json()]
+    assert "Side Tent" in [s["name"] for s in client.get(f"{GRP}/stages").json()]
+    assert performance["id"] not in [p["id"] for p in client.get(f"/api/v1/festivals/{uid(10)}/performances").json()]
+    assert client.get("/api/v1/performances/search", params={"q": "local"}).json() == []
+    assert [p["id"] for p in client.get("/api/v1/performances/search", params={"q": "local", "group_id": GROUP}).json()] == [performance["id"]]
+
+    # Another group at the same festival sees none of it and can't touch it.
+    as_user(client, EVE)
+    other = f"/api/v1/groups/{OTHER_GROUP}"
+    assert performance["id"] not in [p["id"] for p in client.get(f"{other}/performances").json()]
+    assert "Side Tent" not in [s["name"] for s in client.get(f"{other}/stages").json()]
+    assert len(client.get(f"{other}/performances").json()) == 7
+    assert client.patch(f"{other}/performances/{performance['id']}", json={"end_time": "2026-11-12T16:00:00Z"}).status_code == 404
+    assert client.delete(f"{other}/stages/{stage['id']}").status_code == 404
+    assert add_set(client, artist["id"], stage["id"], "20:00", "21:00", group=OTHER_GROUP).status_code == 422
+    assert client.patch(f"{GRP}/performances/{performance['id']}", json={"end_time": "2026-11-12T16:00:00Z"}).status_code == 403
+    assert client.get("/api/v1/performances/search", params={"q": "local", "group_id": GROUP}).status_code == 403
     with transaction(db_path) as db:
-        artist_name = db.execute("SELECT name FROM artists WHERE id=?", (artist,)).fetchone()[0]
-        stage_name = db.execute("SELECT name FROM stages WHERE id=?", (stage,)).fetchone()[0]
-    assert (performance["artist_name"], performance["stage_name"]) == (artist_name, stage_name)
-    results = client.get("/api/v1/performances/search?q=nOvA").json()
-    assert len(results) >= 2
-    assert all(result["artist_id"] == artist and result["artist_name"] == artist_name for result in results)
-    listed = client.get(f"/api/v1/festivals/{festival}/performances").json()
-    assert listed and all(item["artist_name"] and item["stage_name"] for item in listed)
-    edited = client.patch(f"/api/v1/performances/{performance['id']}", json={"end_time": "2026-11-13T20:00:00Z"})
-    assert edited.status_code == 200 and edited.json()["end_time"].startswith("2026-11-13T20:00:00")
-    assert edited.json()["stage_name"] == stage_name
-    with transaction(db_path) as db:
-        assert db.execute("SELECT end_time FROM performances WHERE id=?", (performance["id"],)).fetchone()[0].startswith("2026-11-13T20:00:00")
-    assert client.delete(f"/api/v1/performances/{performance['id']}").status_code == 200
-    assert client.get(f"/api/v1/performances/{festival}/performances").json()
+        from backend.scheduling_engine import load_scheduling_data
+        assert performance["id"] not in [p["id"] for p in load_scheduling_data(db, OTHER_GROUP)["performances"]]
+        assert performance["id"] in [p["id"] for p in load_scheduling_data(db, GROUP)["performances"]]
+
+    # Any member of the owning group may edit or delete it.
+    as_user(client, 2)
+    edited = client.patch(f"{GRP}/performances/{performance['id']}", json={"end_time": "2026-11-12T15:30:00Z"})
+    assert edited.status_code == 200 and edited.json()["end_time"].startswith("2026-11-12T15:30:00")
+    assert client.delete(f"{GRP}/performances/{performance['id']}").status_code == 200
+    assert performance["id"] not in [p["id"] for p in client.get(f"{GRP}/performances").json()]
 
 
-def test_performance_rejects_wrong_stage_and_missing_artist(client, db_path):
+def test_published_lineup_is_read_only(client, db_path):
     seed(db_path)
     as_user(client)
-    data = {"artist_id": uid(30), "stage_id": uid(20), "start_time": "2026-11-13T18:00:00Z", "end_time": "2026-11-13T19:00:00Z"}
-    assert client.post(f"/api/v1/festivals/{uid(10)}/performances", json={**data, "stage_id": "00000000-0000-0000-0000-000000000999"}).status_code == 422
-    assert client.post(f"/api/v1/festivals/{uid(10)}/performances", json={**data, "artist_id": "00000000-0000-0000-0000-000000000999"}).status_code == 404
+    for path in (f"{GRP}/performances/{uid(40)}", f"{GRP}/stages/{uid(20)}"):
+        assert client.patch(path, json={}).status_code == 403
+        assert client.delete(path).status_code == 403
+    with transaction(db_path) as db:
+        assert db.execute("SELECT 1 FROM performances WHERE id=?", (uid(40),)).fetchone()
+        assert db.execute("SELECT name FROM stages WHERE id=?", (uid(20),)).fetchone()[0] == "Grove"
+
+
+def test_group_performance_cannot_clash_on_a_stage_or_for_an_artist(client, db_path):
+    seed(db_path)
+    as_user(client)
+    tent = client.post(f"{GRP}/stages", json={"name": "Tent"}).json()["id"]
+    dj = client.post("/api/v1/artists", json={"name": "Local DJ"}).json()["id"]
+    # Seeded: Nova plays Grove (uid 20) 14:00–15:00 UTC.
+    clash = add_set(client, dj, uid(20), "14:30", "15:30")
+    assert clash.status_code == 409 and "Grove already has Nova" in clash.json()["message"]
+    clash = add_set(client, uid(30), tent, "14:30", "15:30")
+    assert clash.status_code == 409 and "Nova is already playing Grove" in clash.json()["message"]
+    # Back-to-back is fine; the group's own sets clash with each other too.
+    assert add_set(client, dj, uid(20), "18:00", "19:00").status_code == 200
+    assert add_set(client, dj, tent, "18:30", "19:30").status_code == 409
+    assert add_set(client, dj, tent, "19:00", "20:00").status_code == 200
+    assert add_set(client, dj, uid(999), "21:00", "22:00").status_code == 422
+    assert add_set(client, uid(999), tent, "21:00", "22:00").status_code == 404
+    assert add_set(client, dj, tent, "22:00", "21:00").status_code == 422
+
+
+def test_editing_a_set_keeps_its_own_slot_and_moves_saved_plans(client, db_path):
+    seed(db_path)
+    as_user(client)
+    tent = client.post(f"{GRP}/stages", json={"name": "Tent"}).json()["id"]
+    dj = client.post("/api/v1/artists", json={"name": "Local DJ"}).json()["id"]
+    performance = add_set(client, dj, tent, "18:00", "19:00").json()["id"]
+    with transaction(db_path) as db:
+        db.execute("INSERT INTO schedules VALUES (?,?,?,?,?,1)", (uid(900), GROUP, "Plan", uid(1), "2026-11-12T12:00:00+00:00"))
+        db.executemany("INSERT INTO schedule_items VALUES (?,?,?,?,?,?,?)", [
+            (uid(901), uid(900), performance, None, "performance", "2026-11-12T18:00:00+00:00", "2026-11-12T19:00:00+00:00"),
+            (uid(902), uid(900), performance, uid(2), "performance", "2026-11-12T18:00:00+00:00", "2026-11-12T18:20:00+00:00")])
+    moved = client.patch(f"{GRP}/performances/{performance}", json={"start_time": "2026-11-12T18:30:00Z", "end_time": "2026-11-12T19:45:00Z"})
+    assert moved.status_code == 200, moved.text
+    with transaction(db_path) as db:
+        whole = db.execute("SELECT start_time, end_time FROM schedule_items WHERE id=?", (uid(901),)).fetchone()
+        assert (whole["start_time"][:16], whole["end_time"][:16]) == ("2026-11-12T18:30", "2026-11-12T19:45")
+        # The first 20 minutes no longer exist, so that partial visit is dropped.
+        assert db.execute("SELECT 1 FROM schedule_items WHERE id=?", (uid(902),)).fetchone() is None
+    assert client.delete(f"{GRP}/performances/{performance}").status_code == 200
+    with transaction(db_path) as db:
+        assert db.execute("SELECT 1 FROM schedule_items WHERE id=?", (uid(901),)).fetchone() is None
+
+
+def test_group_stage_names_and_deletion(client, db_path):
+    seed(db_path)
+    as_user(client)
+    assert client.post(f"{GRP}/stages", json={"name": " grove "}).status_code == 409
+    stage = client.post(f"{GRP}/stages", json={"name": "Tent", "location": "North field"}).json()
+    renamed = client.patch(f"{GRP}/stages/{stage['id']}", json={"name": "Big Tent"})
+    assert renamed.status_code == 200 and renamed.json()["name"] == "Big Tent" and renamed.json()["location"] == "North field"
+    assert client.patch(f"{GRP}/stages/{stage['id']}", json={"name": "Canopy"}).status_code == 409
+    dj = client.post("/api/v1/artists", json={"name": "Local DJ"}).json()["id"]
+    performance = add_set(client, dj, stage["id"], "18:00", "19:00").json()["id"]
+    blocked = client.delete(f"{GRP}/stages/{stage['id']}")
+    assert blocked.status_code == 409 and "1 performance" in blocked.json()["message"]
+    client.delete(f"{GRP}/performances/{performance}")
+    assert client.delete(f"{GRP}/stages/{stage['id']}").status_code == 200
+    assert "Big Tent" not in [s["name"] for s in client.get(f"{GRP}/stages").json()]
 
 
 def test_preference_upsert_delete_is_user_scoped_and_membership_checked(client, db_path):
@@ -185,26 +296,3 @@ def test_recommendations_match_spotify_taste_to_festival_lineup(client, db_path,
 
 def test_feature_routes_require_authentication(client):
     assert client.get("/api/v1/festivals").status_code == 401
-
-
-@pytest.mark.parametrize("personal", [False, True])
-def test_delete_scheduled_performance_returns_conflict(client, db_path, personal):
-    seed(db_path)
-    as_user(client)
-    schedule_id, item_id = uid(900), uid(901)
-    with transaction(db_path) as db:
-        db.execute("INSERT INTO schedules VALUES (?,?,?,?,?,1)",
-                   (schedule_id, uid(50), "Plan", uid(1), "2026-11-12T12:00:00+00:00"))
-        db.execute("INSERT INTO schedule_items VALUES (?,?,?,?,?,?,?)",
-                   (item_id, schedule_id, uid(40), uid(2) if personal else None, "performance",
-                    "2026-11-12T14:00:00+00:00", "2026-11-12T15:00:00+00:00"))
-    response = client.delete(f"/api/v1/performances/{uid(40)}")
-    assert response.status_code == 409, response.text
-    assert response.json()["code"] == "409"
-    with transaction(db_path) as db:
-        assert db.execute("SELECT 1 FROM performances WHERE id=?", (uid(40),)).fetchone()
-        assert db.execute("SELECT 1 FROM schedule_items WHERE id=?", (item_id,)).fetchone()
-        db.execute("DELETE FROM schedule_items WHERE id=?", (item_id,))
-    assert client.delete(f"/api/v1/performances/{uid(40)}").status_code == 200
-    with transaction(db_path) as db:
-        assert not db.execute("SELECT 1 FROM performances WHERE id=?", (uid(40),)).fetchone()

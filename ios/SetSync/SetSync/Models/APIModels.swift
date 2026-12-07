@@ -22,6 +22,9 @@ struct Stage: Codable, Identifiable, Sendable {
     let festivalId: String
     let name: String
     let location: String?
+    /// Set when a group added this stage; nil for the festival's published stages.
+    var groupId: String? = nil
+    var createdBy: String? = nil
 }
 
 struct Artist: Codable, Identifiable, Sendable {
@@ -39,6 +42,12 @@ struct Performance: Codable, Identifiable, Sendable {
     let stageId: String
     let startTime: String
     let endTime: String
+    /// Set when a group added this set; nil for the published festival lineup.
+    /// Optional so older saved offline copies still decode.
+    var groupId: String? = nil
+    var createdBy: String? = nil
+    /// Only sets a group added can be edited or deleted, and only by that group.
+    var isGroupAdded: Bool { groupId != nil }
 }
 
 struct Group: Codable, Identifiable, Sendable {
@@ -218,6 +227,15 @@ struct PerformanceUpdateRequest: Codable, Sendable {
     let stageId: String?
     let startTime: String?
     let endTime: String?
+}
+
+struct StageCreateRequest: Codable, Sendable {
+    let name: String
+    var location: String? = nil
+}
+
+struct ArtistCreateRequest: Codable, Sendable {
+    let name: String
 }
 
 struct PersonalScheduleRequest: Codable, Sendable {

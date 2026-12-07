@@ -5,9 +5,9 @@ No schema changes without Agent 1 coordination. All timestamps use UTC ISO-8601,
 ```sql
 CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS festivals (id TEXT PRIMARY KEY, name TEXT NOT NULL, location TEXT, start_date TEXT, end_date TEXT, timezone TEXT NOT NULL DEFAULT 'UTC');
-CREATE TABLE IF NOT EXISTS stages (id TEXT PRIMARY KEY, festival_id TEXT NOT NULL REFERENCES festivals(id), name TEXT NOT NULL, location TEXT);
+CREATE TABLE IF NOT EXISTS stages (id TEXT PRIMARY KEY, festival_id TEXT NOT NULL REFERENCES festivals(id), name TEXT NOT NULL, location TEXT, group_id TEXT REFERENCES groups(id) ON DELETE CASCADE, created_by TEXT REFERENCES users(id));
 CREATE TABLE IF NOT EXISTS artists (id TEXT PRIMARY KEY, name TEXT NOT NULL, spotify_id TEXT);
-CREATE TABLE IF NOT EXISTS performances (id TEXT PRIMARY KEY, festival_id TEXT NOT NULL REFERENCES festivals(id), artist_id TEXT NOT NULL REFERENCES artists(id), stage_id TEXT NOT NULL REFERENCES stages(id), start_time TEXT NOT NULL, end_time TEXT NOT NULL, CHECK(end_time > start_time));
+CREATE TABLE IF NOT EXISTS performances (id TEXT PRIMARY KEY, festival_id TEXT NOT NULL REFERENCES festivals(id), artist_id TEXT NOT NULL REFERENCES artists(id), stage_id TEXT NOT NULL REFERENCES stages(id), start_time TEXT NOT NULL, end_time TEXT NOT NULL, group_id TEXT REFERENCES groups(id) ON DELETE CASCADE, created_by TEXT REFERENCES users(id), CHECK(end_time > start_time));
 CREATE TABLE IF NOT EXISTS groups (id TEXT PRIMARY KEY, name TEXT NOT NULL, festival_id TEXT NOT NULL REFERENCES festivals(id), creator_id TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS group_members (group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id), joined_at TEXT NOT NULL, PRIMARY KEY(group_id,user_id));
 CREATE TABLE IF NOT EXISTS invitations (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, invited_user_id TEXT NOT NULL REFERENCES users(id), invited_by TEXT NOT NULL REFERENCES users(id), status TEXT NOT NULL CHECK(status IN ('pending','accepted','rejected')), created_at TEXT NOT NULL);
@@ -23,6 +23,8 @@ CREATE INDEX IF NOT EXISTS idx_stages_festival_id ON stages(festival_id);
 CREATE INDEX IF NOT EXISTS idx_performances_festival_id ON performances(festival_id);
 CREATE INDEX IF NOT EXISTS idx_performances_artist_id ON performances(artist_id);
 CREATE INDEX IF NOT EXISTS idx_performances_stage_id ON performances(stage_id);
+CREATE INDEX IF NOT EXISTS idx_stages_group_id ON stages(group_id);
+CREATE INDEX IF NOT EXISTS idx_performances_group_id ON performances(group_id);
 CREATE INDEX IF NOT EXISTS idx_groups_festival_id ON groups(festival_id);
 CREATE INDEX IF NOT EXISTS idx_groups_creator_id ON groups(creator_id);
 CREATE INDEX IF NOT EXISTS idx_group_members_group_id ON group_members(group_id);
@@ -48,6 +50,10 @@ CREATE INDEX IF NOT EXISTS idx_meetups_created_by ON meetups(created_by);
 CREATE INDEX IF NOT EXISTS idx_meetup_responses_meetup_id ON meetup_responses(meetup_id);
 CREATE INDEX IF NOT EXISTS idx_meetup_responses_user_id ON meetup_responses(user_id);
 ```
+
+## Group-added stages and performances
+
+`stages.group_id` and `performances.group_id` (FK groups, cascade delete) are null for a festival's published lineup, which every group at the festival sees. A non-null value marks a row a group added: only that group sees or changes it. `created_by` (FK users) records who added it. Queries that read a group's lineup must use `backend/lineup.py`'s `visible()` condition, not `festival_id` alone. `database.migrate()` adds both columns and their `group_id` indexes to older database files; existing rows become published. Inserts into these tables must name their columns.
 
 ## Additive meetup proposal migration
 

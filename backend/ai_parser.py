@@ -10,6 +10,7 @@ import re
 from datetime import date, datetime, time
 from .schemas import ConstraintCreateRequest
 from .ai_constraints import ConstraintError, festival_zone, validate_constraint
+from .lineup import visible
 
 DEMO_NOTE = "[Demo parser: keyword matching, not AI]"
 
@@ -53,27 +54,27 @@ def demo_parse(text):
     return drafts
 
 
-def request_day(db, festival, text):
+def request_day(db, festival, text, group_id=None):
     """The day clock times refer to: a YYYY-MM-DD in the text, else the festival's only day with sets."""
     match = re.search(r"\d{4}-\d{2}-\d{2}", text)
     if match:
         return date.fromisoformat(match.group())
     zone = festival_zone(festival)
-    rows = db.execute("SELECT start_time FROM performances WHERE festival_id=?", (festival["id"],)).fetchall()
+    rows = db.execute(f"SELECT p.start_time FROM performances p WHERE p.festival_id=? AND {visible('p')}", (festival["id"], group_id)).fetchall()
     days = {datetime.fromisoformat(row["start_time"]).astimezone(zone).date() for row in rows}
     if len(days) == 1:
         return days.pop()
     return None
 
 
-def festival_context(db, festival, text):
-    """Artist and stage names of this festival, plus the day the request is about."""
-    artist_rows = db.execute("SELECT DISTINCT a.id, a.name FROM artists a JOIN performances p ON p.artist_id=a.id WHERE p.festival_id=?", (festival["id"],))
-    stage_rows = db.execute("SELECT id, name FROM stages WHERE festival_id=?", (festival["id"],))
+def festival_context(db, festival, text, group_id=None):
+    """Artist and stage names on this group's lineup, plus the day the request is about."""
+    artist_rows = db.execute(f"SELECT DISTINCT a.id, a.name FROM artists a JOIN performances p ON p.artist_id=a.id WHERE p.festival_id=? AND {visible('p')}", (festival["id"], group_id))
+    stage_rows = db.execute(f"SELECT s.id, s.name FROM stages s WHERE s.festival_id=? AND {visible('s')}", (festival["id"], group_id))
     return {
         "artists": {row["name"].lower(): row["id"] for row in artist_rows},
         "stages": {row["name"].lower(): row["id"] for row in stage_rows},
-        "day": request_day(db, festival, text),
+        "day": request_day(db, festival, text, group_id),
         "zone": festival_zone(festival),
     }
 
@@ -118,16 +119,16 @@ def ground(draft, context):
     return {}
 
 
-def build_constraints(db, festival, user_id, text, drafts):
+def build_constraints(db, festival, user_id, text, drafts, group_id=None):
     """Ground every draft and validate it the same way POST /constraints does."""
-    context = festival_context(db, festival, text)
+    context = festival_context(db, festival, text, group_id)
     constraints = []
     for draft in drafts:
         try:
             params = ground(draft, context)
         except KeyError as missing:
             raise ConstraintError(f"Incomplete {draft['type']} request: missing {missing}")
-        parameters_json = validate_constraint(db, festival, draft["type"], json.dumps(params))
+        parameters_json = validate_constraint(db, festival, draft["type"], json.dumps(params), group_id=group_id)
         constraints.append(ConstraintCreateRequest(user_id=user_id, type=draft["type"], parameters_json=parameters_json))
     return constraints
 

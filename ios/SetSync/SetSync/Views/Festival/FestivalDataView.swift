@@ -6,14 +6,19 @@ struct FestivalDataView: View {
     var body: some View {
         Screen {
             FestivalHeader()
-            if store.isOrganizer { Eyebrow("Organizer · festival management") }
+            if store.canAddPerformances { Eyebrow("Your group’s lineup") }
             if !store.days.isEmpty {
                 Picker("Day", selection: $day) { Text("All days").tag(""); ForEach(store.days, id: \.self) { Text($0).tag($0) } }.pickerStyle(.menu)
             }
             ForEach(store.performances.filter { day.isEmpty || FestivalClock.dayKey($0.startTime) == day }.sorted { FestivalClock.before($0.startTime, $1.startTime) }) { p in
-                NavigationLink { PerformanceDetailView(performance: p, management: true) } label: { Card { ActionRow(title: store.artist(p.artistId), subtitle: "\(store.stage(p.stageId))\n\(FestivalClock.day(p.startTime)) · \(FestivalClock.range(p.startTime, p.endTime))") } }.buttonStyle(.plain)
+                NavigationLink { PerformanceDetailView(performance: p, management: true) } label: { Card { ActionRow(title: store.artist(p.artistId), subtitle: "\(store.stage(p.stageId))\n\(FestivalClock.day(p.startTime)) · \(FestivalClock.range(p.startTime, p.endTime))" + (p.isGroupAdded ? "\nAdded by your group" : "")) } }.buttonStyle(.plain)
             }
-            if store.isOrganizer { PrimaryButton(title: "Add performance", symbol: "plus", enabled: store.writable) { add = true } }
+            if store.canAddPerformances {
+                PrimaryButton(title: "Add performance", symbol: "plus", enabled: store.writable) { add = true }
+                Text("Sets you add only appear in your group’s lineup and plans. Other groups at this festival won’t see them.").font(.footnote).foregroundStyle(.secondary)
+            } else {
+                Text("Join or create a group to add performances to your lineup.").font(.footnote).foregroundStyle(.secondary)
+            }
         }.navigationTitle("Festival data").navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $add) { PerformanceForm() }
     }
@@ -22,37 +27,101 @@ struct PerformanceForm: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     var existing: Performance? = nil
-    @State private var artistID = ""
+    @State private var artist: Artist?
     @State private var stageID = ""
     @State private var start = Date()
     @State private var end = Date().addingTimeInterval(2700)
+    @State private var choosingArtist = false
+    @State private var addingStage = false
+    @State private var newStageName = ""
     var body: some View {
         SheetShell(title: existing == nil ? "Add performance" : "Edit performance") {
             Form {
-                Section("Artist and stage") {
-                    if store.isDemo {
-                        Picker("Artist", selection: $artistID) { Text("Choose artist").tag(""); ForEach(DemoFixture.artists.keys.sorted(), id: \.self) { Text(store.artist($0)).tag($0) } }
-                        Picker("Stage", selection: $stageID) { Text("Choose stage").tag(""); ForEach(DemoFixture.stages.keys.sorted(), id: \.self) { Text(store.stage($0)).tag($0) } }
-                    } else {
-                        TextField("Artist UUID", text: $artistID).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        TextField("Stage UUID", text: $stageID).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        Text("Use existing festival artist and stage IDs. The API currently provides IDs instead of a searchable artist/stage directory.").font(.caption)
-                    }
+                Section("Artist") {
+                    Button { choosingArtist = true } label: {
+                        LabeledContent("Artist") { Text(artist?.name ?? "Choose artist").foregroundStyle(artist == nil ? .secondary : .primary) }
+                    }.accessibilityIdentifier("Choose artist")
                 }
+                Section {
+                    Picker("Stage", selection: $stageID) {
+                        Text("Choose stage").tag("")
+                        ForEach(store.stages) { stage in Text(stage.groupId == nil ? stage.name : "\(stage.name) · your group").tag(stage.id) }
+                    }
+                    Button("Add a new stage…") { newStageName = ""; addingStage = true }.disabled(!store.writable)
+                } header: { Text("Stage") } footer: { Text("Stages you add are only visible to your group.") }
                 Section("Published time · \(FestivalClock.zoneName)") {
                     DatePicker("Start", selection: $start)
                     DatePicker("End", selection: $end)
                     if end <= start { Text("End time must be after start time.").foregroundStyle(.red) }
                 }
                 Section {
-                    Text(existing == nil ? "New performances save directly to the festival lineup. They aren’t added to anyone’s plan automatically." : "Changing a published performance can affect existing plans. Check the times before saving.").font(.footnote)
-                    PrimaryButton(title: "Save performance", enabled: store.writable && UUID(uuidString: artistID) != nil && UUID(uuidString: stageID) != nil && end > start) {
-                        Task { if await store.perform({ try await store.savePerformance(existing: existing, artistID: artistID, stageID: stageID, start: start, end: end) }) { dismiss() } }
+                    Text(existing == nil ? "This set is added to your group’s lineup only. It isn’t added to anyone’s plan automatically, and it can’t overlap another set on the same stage or by the same artist." : "Changing times moves this set in your group’s plans. It can’t overlap another set on the same stage or by the same artist.").font(.footnote)
+                    PrimaryButton(title: "Save performance", enabled: store.writable && artist != nil && !stageID.isEmpty && end > start) {
+                        guard let artist else { return }
+                        Task { if await store.perform({ try await store.savePerformance(existing: existing, artistID: artist.id, stageID: stageID, start: start, end: end) }) { dismiss() } }
                     }
                 }
             }.environment(\.timeZone, FestivalClock.zone)
-                .onAppear { if let existing { artistID = existing.artistId; stageID = existing.stageId; start = FestivalClock.date(existing.startTime) ?? Date(); end = FestivalClock.date(existing.endTime) ?? start.addingTimeInterval(2700) } else if let first = store.performances.first { start = FestivalClock.date(first.startTime) ?? Date(); end = start.addingTimeInterval(2700) } }
+                .sheet(isPresented: $choosingArtist) { ArtistPicker { artist = $0 } }
+                .alert("New stage", isPresented: $addingStage) {
+                    TextField("Stage name", text: $newStageName)
+                    Button("Add") { Task { await store.perform { stageID = try await store.createStage(name: newStageName).id } } }
+                    Button("Cancel", role: .cancel) {}
+                } message: { Text("Only your group will see this stage.") }
+                .onAppear {
+                    if let existing {
+                        artist = Artist(id: existing.artistId, name: store.artist(existing.artistId), spotifyId: nil)
+                        stageID = existing.stageId; start = FestivalClock.date(existing.startTime) ?? Date(); end = FestivalClock.date(existing.endTime) ?? start.addingTimeInterval(2700)
+                    } else if let first = store.performances.first { start = FestivalClock.date(first.startTime) ?? Date(); end = start.addingTimeInterval(2700) }
+                }
         }
+    }
+}
+/// Search every artist by name, or add a new one when nobody has that name yet.
+struct ArtistPicker: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let onPick: (Artist) -> Void
+    @State private var query = ""
+    @State private var results: [Artist] = []
+    @State private var searchError: String?
+    /// Artists already on the group's lineup, shown before anything is typed.
+    private var lineup: [Artist] {
+        var seen = Set<String>()
+        return store.performances.filter { seen.insert($0.artistId).inserted }
+            .map { Artist(id: $0.artistId, name: store.artist($0.artistId), spotifyId: nil) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+    var body: some View {
+        SheetShell(title: "Choose artist") {
+            List {
+                if let name = query.nonempty, !results.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                    Section {
+                        Button { create(name) } label: { Label("Add “\(name)” as a new artist", systemImage: "plus") }.disabled(!store.writable)
+                    }
+                }
+                Section(query.nonempty == nil ? "On your lineup" : "Matching artists") {
+                    ForEach(query.nonempty == nil ? lineup : results) { artist in
+                        Button(artist.name) { pick(artist) }.foregroundStyle(.primary)
+                    }
+                }
+                if let searchError { Text(searchError).font(.footnote).foregroundStyle(.red) }
+            }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search artists")
+            .task(id: query) {
+                searchError = nil
+                guard let q = query.nonempty else { results = []; return }
+                do {
+                    try await Task.sleep(for: .milliseconds(300)); try Task.checkCancellation()
+                    let found = try await store.searchArtists(q)
+                    try Task.checkCancellation(); results = found
+                } catch is CancellationError {} catch { if !Task.isCancelled { searchError = error.localizedDescription; results = [] } }
+            }
+        }
+    }
+    private func pick(_ artist: Artist) { onPick(artist); dismiss() }
+    private func create(_ name: String) {
+        Task { await store.perform { pick(try await store.findOrCreateArtist(name: name)) } }
     }
 }
 struct PerformanceDetailView: View {
@@ -67,6 +136,7 @@ struct PerformanceDetailView: View {
         Screen {
             Text(store.artist(performance.artistId)).font(.largeTitle.bold())
             Text("\(store.stage(performance.stageId))\n\(FestivalClock.day(performance.startTime)) · \(FestivalClock.range(performance.startTime, performance.endTime))").font(.title3).foregroundStyle(.secondary)
+            if performance.isGroupAdded { Label("Added by your group · only your group sees this set", systemImage: "person.3").font(.footnote).foregroundStyle(.secondary) }
             Card {
                 Eyebrow("Who is going")
                 Text(store.groupItems.contains { $0.performanceId == performance.id } ? "Included in the group plan" : "Not in the group plan")
@@ -76,15 +146,15 @@ struct PerformanceDetailView: View {
             }
             if store.offline { StatusBanner(title: "Saved festival information", message: "Reconnect to edit attendance. This copy may not include recent changes.", symbol: "wifi.slash") }
             PrimaryButton(title: "Edit my attendance", enabled: store.writable && store.activeSchedule != nil) { editPlan = true }
-            if management && store.isOrganizer {
-                Button("Edit published performance") { editing = true }.disabled(!store.writable)
+            if management && store.canEdit(performance) {
+                Button("Edit performance") { editing = true }.disabled(!store.writable)
                 Button("Delete performance", role: .destructive) { deleting = true }.disabled(!store.writable)
             }
         }.navigationTitle("Performance").navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $editing) { PerformanceForm(existing: performance) }
             .sheet(isPresented: $editPlan) { PersonalPlanEditor(selectedItem: store.personalItems.first { $0.performanceId == performance.id }, adding: !store.personalItems.contains { $0.performanceId == performance.id }) }
-            .confirmationDialog("Delete this festival performance?", isPresented: $deleting, titleVisibility: .visible) {
+            .confirmationDialog("Delete this performance from your group’s lineup?", isPresented: $deleting, titleVisibility: .visible) {
                 Button("Delete performance", role: .destructive) { Task { if await store.perform({ try await store.deletePerformance(performance) }) { dismiss() } } }
-            } message: { Text("This can affect schedules using the performance. The server will validate whether it can be deleted.") }
+            } message: { Text("It will also be removed from your group’s plan and every member’s personal plan.") }
     }
 }

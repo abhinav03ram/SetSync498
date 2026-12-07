@@ -19,11 +19,18 @@ Base: `/api/v1`. JSON uses snake_case. UUID identifiers, timezone-aware ISO-8601
 |GET|`/api/v1/festivals`|—|list[Festival]|festivals|
 |POST|`/api/v1/festivals`|FestivalCreateRequest|Festival|festivals|
 |GET|`/api/v1/festivals/{festival_id}`|—|Festival|festivals|
-|GET|`/api/v1/festivals/{festival_id}/performances`|—|list[Performance]|festivals|
-|POST|`/api/v1/festivals/{festival_id}/performances`|PerformanceCreateRequest|Performance|festivals|
-|GET|`/api/v1/performances/search`|—|list[Performance]|festivals|
-|PATCH|`/api/v1/performances/{performance_id}`|PerformanceUpdateRequest|Performance|festivals|
-|DELETE|`/api/v1/performances/{performance_id}`|—|null|festivals|
+|GET|`/api/v1/festivals/{festival_id}/performances`|—|list[Performance] (published lineup only)|festivals|
+|GET|`/api/v1/performances/search`|— (`q`, optional `festival_id`, `group_id`)|list[Performance]|festivals|
+|GET|`/api/v1/groups/{group_id}/performances`|—|list[Performance] (published + this group's)|festivals|
+|POST|`/api/v1/groups/{group_id}/performances`|PerformanceCreateRequest|Performance|festivals|
+|PATCH|`/api/v1/groups/{group_id}/performances/{performance_id}`|PerformanceUpdateRequest|Performance|festivals|
+|DELETE|`/api/v1/groups/{group_id}/performances/{performance_id}`|—|null|festivals|
+|GET|`/api/v1/groups/{group_id}/stages`|—|list[Stage] (published + this group's)|festivals|
+|POST|`/api/v1/groups/{group_id}/stages`|StageCreateRequest|Stage|festivals|
+|PATCH|`/api/v1/groups/{group_id}/stages/{stage_id}`|StageUpdateRequest|Stage|festivals|
+|DELETE|`/api/v1/groups/{group_id}/stages/{stage_id}`|—|null|festivals|
+|GET|`/api/v1/artists`|— (`q`, optional `limit`)|list[Artist]|festivals|
+|POST|`/api/v1/artists`|ArtistCreateRequest|Artist (existing one if the name matches)|festivals|
 |GET|`/api/v1/groups/{group_id}/preferences`|—|list[ArtistPreference]|festivals|
 |PUT|`/api/v1/groups/{group_id}/preferences/{artist_id}`|ArtistPreferenceRequest|ArtistPreference|festivals|
 |DELETE|`/api/v1/groups/{group_id}/preferences/{artist_id}`|—|null|festivals|
@@ -51,6 +58,8 @@ Base: `/api/v1`. JSON uses snake_case. UUID identifiers, timezone-aware ISO-8601
 |DELETE|`/api/v1/groups/{group_id}/constraints/{constraint_id}`|—|null|ai|
 |POST|`/api/v1/groups/{group_id}/ai/suggest-schedules`|NaturalLanguageRequest|ScheduleGenerationResponse|ai|
 |POST|`/api/v1/groups/{group_id}/ai/explain-conflict`|ConflictRequest|ExplanationResponse|ai|
+
+**Group-added lineup.** A festival's published (seeded) stages and performances have `group_id` null and are read-only through the API. Any member of a group can add stages and performances for that group; they are visible to, and editable or deletable by, that group's members only, and never appear in another group's lineup, search, schedule generation or AI parsing. A group-added set is rejected with 409 if it overlaps, on the same stage or by the same artist, any set the group can see. Deleting a group-added set removes it from the group's saved plans; changing its times moves plan items with it. A group-added stage can't be deleted while a set uses it. Artists are shared by every group: `POST /artists` reuses an artist whose name matches ignoring case and outer spaces.
 
 Exact field definitions are centralized in `backend/models.py` and `backend/schemas.py`. Generated `/openapi.json` is the machine-readable complete contract, including required fields, formats and enums. A checked-in snapshot is in `docs/openapi.json`. Personal schedule PATCH replaces the authenticated user’s items atomically; item IDs and schedule ownership must be validated. Schedule generation takes no body. AI suggestions accept natural language plus persisted constraints; conflict explanation accepts performance_ids. Spotify import accepts provider IDs.
 

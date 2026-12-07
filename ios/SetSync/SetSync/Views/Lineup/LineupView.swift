@@ -54,6 +54,8 @@ struct LineupView: View {
             do {
                 try await Task.sleep(for: .milliseconds(300)); try Task.checkCancellation()
                 var query = ["q": q]; if let id = store.festival?.id { query["festival_id"] = id }
+                // Include sets this group added; other groups' additions are never returned.
+                if let group = store.selectedGroupID { query["group_id"] = group }
                 let found: [Performance] = try await store.repository.execute(APIRequest("performances/search", query: query))
                 try Task.checkCancellation(); results = found
             } catch is CancellationError {} catch { if !Task.isCancelled { searchError = error.localizedDescription; results = [] } }

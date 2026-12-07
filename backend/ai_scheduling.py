@@ -19,6 +19,7 @@ so they can be applied with POST /schedule-options/{option_id}/apply.
 import json
 from fastapi import HTTPException
 from . import scheduling
+from .lineup import visible
 
 
 def get_scheduling_engine():
@@ -36,7 +37,7 @@ def load_scheduling_input(db, group):
     performances = [dict(row) for row in db.execute(
         "SELECT p.id, p.artist_id, a.name AS artist_name, p.stage_id, s.name AS stage_name, p.start_time, p.end_time "
         "FROM performances p JOIN artists a ON a.id=p.artist_id JOIN stages s ON s.id=p.stage_id "
-        "WHERE p.festival_id=? ORDER BY p.start_time", (group["festival_id"],))]
+        f"WHERE p.festival_id=? AND {visible('p')} ORDER BY p.start_time", (group["festival_id"], group_id))]
     preferences = [dict(row) for row in db.execute("SELECT user_id, artist_id, priority FROM artist_preferences WHERE group_id=?", (group_id,))]
     constraints = [
         {"user_id": row["user_id"], "type": row["type"], "parameters": json.loads(row["parameters_json"])}
