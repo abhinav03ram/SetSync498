@@ -1,26 +1,16 @@
 """AI routes: natural-language requests, saved constraints, AI schedule suggestions, conflict explanations."""
+import json
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException
 from .models import SchedulingConstraint
 from .schemas import APIError, ConflictRequest, ConstraintCreateRequest, ExplanationResponse, NaturalLanguageRequest, ParsedConstraintResponse, ScheduleGenerationResponse
 from .dependencies import get_db, require_member
-from .scheduling import is_group_creator
-from .scheduling_engine import festival_zone, generate_schedule_options, load_scheduling_data, store_options
+from .scheduling_engine import generate_schedule_options, store_options
 from .ai_constraints import validate_constraint
 from .ai_parser import parse_text
-from .ai_explain import explain_conflicts, pick_performances
+from .ai_explain import explain_conflicts
 
 router = APIRouter(prefix="/api/v1", tags=["ai"], responses={501: {"model": APIError}})
-
-
-def check_owner(db, group_id, user, owner_id):
-    """Personal constraints belong to their user; group-wide ones (no owner) belong to the group creator. 403 otherwise."""
-    if owner_id is None:
-        allowed = is_group_creator(db, group_id, user["id"])
-    else:
-        allowed = owner_id == user["id"]
-    if not allowed:
-        raise HTTPException(403, "You can only manage your own constraints (group-wide ones: group creator only)")
 
 
 @router.post("/groups/{group_id}/ai/parse-request", response_model=ParsedConstraintResponse)
@@ -35,13 +25,11 @@ def parse_request(group_id: UUID, body: NaturalLanguageRequest, user=Depends(req
 
 @router.post("/groups/{group_id}/constraints", response_model=SchedulingConstraint)
 def create_constraint(group_id: UUID, body: ConstraintCreateRequest, user=Depends(require_member), db=Depends(get_db)):
-    owner_id = None
-    if body.user_id is not None:
-        owner_id = str(body.user_id)
-    check_owner(db, group_id, user, owner_id)
-    parameters_json = validate_constraint(body.type, body.parameters_json)
-    constraint = SchedulingConstraint(id=uuid4(), group_id=group_id, user_id=body.user_id, type=body.type, parameters_json=parameters_json)
-    db.execute("INSERT INTO scheduling_constraints VALUES (?,?,?,?,?)", (str(constraint.id), str(group_id), owner_id, constraint.type, parameters_json))
+    params = json.loads(body.parameters_json)
+    validate_constraint(body.type, params)
+    constraint = SchedulingConstraint(id=uuid4(), group_id=group_id, user_id=body.user_id, type=body.type, parameters_json=body.parameters_json)
+    row = constraint.model_dump(mode="json")
+    db.execute("INSERT INTO scheduling_constraints VALUES (:id, :group_id, :user_id, :type, :parameters_json)", row)
     return constraint
 
 
@@ -53,11 +41,7 @@ def list_constraints(group_id: UUID, user=Depends(require_member), db=Depends(ge
 
 @router.delete("/groups/{group_id}/constraints/{constraint_id}", response_model=None)
 def delete_constraint(group_id: UUID, constraint_id: UUID, user=Depends(require_member), db=Depends(get_db)):
-    row = db.execute("SELECT user_id FROM scheduling_constraints WHERE id=? AND group_id=?", (str(constraint_id), str(group_id))).fetchone()
-    if row is None:
-        raise HTTPException(404, "Constraint not found in this group")
-    check_owner(db, group_id, user, row["user_id"])
-    db.execute("DELETE FROM scheduling_constraints WHERE id=?", (str(constraint_id),))
+    db.execute("DELETE FROM scheduling_constraints WHERE id=? AND group_id=?", (str(constraint_id), str(group_id)))
     return None
 
 
@@ -73,8 +57,6 @@ def suggest_schedules(group_id: UUID, body: NaturalLanguageRequest, user=Depends
 
 @router.post("/groups/{group_id}/ai/explain-conflict", response_model=ExplanationResponse)
 def explain_conflict(group_id: UUID, body: ConflictRequest, user=Depends(require_member), db=Depends(get_db)):
-    data = load_scheduling_data(db, group_id)
-    performances = pick_performances(data, body.performance_ids)
-    zone = festival_zone(data["timezone"])
-    explanation = explain_conflicts(db, group_id, performances, zone)
+    performance_ids = [str(performance_id) for performance_id in body.performance_ids]
+    explanation = explain_conflicts(db, group_id, performance_ids)
     return ExplanationResponse(explanation=explanation)

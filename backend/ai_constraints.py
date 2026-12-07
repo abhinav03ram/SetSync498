@@ -1,64 +1,23 @@
-"""The parameters each constraint type takes, and the check that enforces them."""
-from uuid import UUID
+"""The constraint types and the parameter keys each one needs."""
 from fastapi import HTTPException
-from pydantic import AwareDatetime, Field, ValidationError
-from .models import Model
 
-
-class ArtistParams(Model):
-    artist_id: UUID
-
-
-class StageParams(Model):
-    stage_id: UUID
-
-
-class BreakParams(Model):
-    start: AwareDatetime
-    end: AwareDatetime
-    duration_minutes: int = Field(gt=0)
-    label: str | None = None
-
-
-class TimeWindowParams(Model):
-    start: AwareDatetime | None = None
-    end: AwareDatetime | None = None
-
-
-class TogethernessParams(Model):
-    pass
-
-
-class WalkingParams(Model):
-    # None means "walk as little as possible" with no hard cap.
-    max_minutes: int | None = Field(default=None, gt=0)
-
-
-class MeetupParams(Model):
-    location: str = Field(min_length=1)
-    time: AwareDatetime
-
-
-PARAMETER_MODELS = {
-    "required_artist": ArtistParams,
-    "excluded_artist": ArtistParams,
-    "break": BreakParams,
-    "time_window": TimeWindowParams,
-    "preferred_stage": StageParams,
-    "togetherness": TogethernessParams,
-    "max_walking_time": WalkingParams,
-    "meetup": MeetupParams,
+REQUIRED_KEYS = {
+    "required_artist": ["artist_id"],
+    "excluded_artist": ["artist_id"],
+    "preferred_stage": ["stage_id"],
+    "break": ["start", "end", "duration_minutes"],
+    "time_window": [],
+    "togetherness": [],
+    "max_walking_time": [],
+    "meetup": ["location", "time"],
 }
 
 
-def validate_constraint(constraint_type, parameters_json):
-    """Check parameters_json against its type's model and return it as normalized JSON. 422 if it does not fit."""
-    model = PARAMETER_MODELS.get(constraint_type)
-    if model is None:
+def validate_constraint(constraint_type, params):
+    """422 unless the type is known and `params` (a dict) has every key that type needs."""
+    required = REQUIRED_KEYS.get(constraint_type)
+    if required is None:
         raise HTTPException(422, f"Unknown constraint type '{constraint_type}'")
-    try:
-        params = model.model_validate_json(parameters_json)
-    except ValidationError as error:
-        first = error.errors()[0]
-        raise HTTPException(422, f"Invalid {constraint_type} parameters: {first['msg']}")
-    return params.model_dump_json()
+    for key in required:
+        if key not in params:
+            raise HTTPException(422, f"A {constraint_type} constraint needs '{key}'")
