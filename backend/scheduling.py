@@ -173,8 +173,8 @@ def option_rows(db, group, details, members):
         if owner is not None and str(owner) not in members:
             raise HTTPException(422, "Option refers to someone who is no longer in the group; generate options again")
         if kind == "performance":
-            performance = db.execute("SELECT festival_id FROM performances WHERE id=?", (str(performance_id),)).fetchone()
-            if performance is None or performance["festival_id"] != group["festival_id"]:
+            performance = db.execute("SELECT festival_id, group_id FROM performances WHERE id=?", (str(performance_id),)).fetchone()
+            if performance is None or performance["festival_id"] != group["festival_id"] or performance["group_id"] not in (None, group["id"]):
                 raise HTTPException(422, "Option refers to a set that no longer exists; generate options again")
         elif performance_id is not None:
             raise HTTPException(422, "Only performance items can reference a performance")
@@ -200,7 +200,7 @@ def apply_option(group_id: UUID, option_id: UUID, user=Depends(require_creator),
         target = db.execute("SELECT * FROM schedules WHERE id=? AND group_id=?", (option["schedule_id"], group["id"])).fetchone()
     if target is None:
         schedule_id = str(uuid4())
-        name = (details.get("label") if isinstance(details, dict) else None) or option["option_type"]
+        name = (details.get("label") if isinstance(details, dict) else None) or option["option_type"] 
         db.execute("INSERT INTO schedules (id, group_id, name, created_by, created_at, is_active) VALUES (?,?,?,?,?,0)",
                    (schedule_id, group["id"], f"{name} plan", str(user["id"]), now()))
     else:
@@ -210,8 +210,8 @@ def apply_option(group_id: UUID, option_id: UUID, user=Depends(require_creator),
         "INSERT INTO schedule_items (id, schedule_id, performance_id, user_id, item_type, start_time, end_time) VALUES (?,?,?,?,?,?,?)",
         [(str(uuid4()), schedule_id, *row) for row in rows])
     db.execute("UPDATE schedule_options SET schedule_id=? WHERE id=?", (schedule_id, option["id"]))
-    activate(db, group["id"], schedule_id)
-    return to_schedule(load_schedule(db, group_id, schedule_id))
+    activate(db, group["id"], schedule_id) # turns all is_active for all schedules for the current group to 0 and the current one's to 1
+    return to_schedule(load_schedule(db, group_id, schedule_id)) # returns the current schedule
 
 
 # ---------------------------------------------------------------- personal schedule
@@ -254,9 +254,9 @@ def replace_personal_schedule(group_id: UUID, body: PersonalScheduleRequest, use
             if item.performance_id is None:
                 raise HTTPException(422, f"Performance item {item_id} needs a performance_id")
             performance = db.execute(
-                "SELECT p.festival_id, p.start_time, p.end_time, a.name FROM performances p JOIN artists a ON a.id=p.artist_id WHERE p.id=?",
+                "SELECT p.festival_id, p.group_id, p.start_time, p.end_time, a.name FROM performances p JOIN artists a ON a.id=p.artist_id WHERE p.id=?",
                 (str(item.performance_id),)).fetchone()
-            if performance is None or performance["festival_id"] != group["festival_id"]:
+            if performance is None or performance["festival_id"] != group["festival_id"] or performance["group_id"] not in (None, group["id"]):
                 raise HTTPException(422, f"Performance {item.performance_id} is not part of this group's festival")
             if start < parse_time(performance["start_time"]) or end > parse_time(performance["end_time"]):
                 raise HTTPException(422, f"Item {item_id} must fall within the {performance['name']} set")

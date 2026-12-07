@@ -30,6 +30,7 @@ from datetime import datetime, timedelta, timezone, tzinfo
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
+from .lineup import visible
 from .models import ScheduleOption
 
 WEIGHTS = {"must_see": 3.0, "interested": 1.0, "skip": -2.0}
@@ -290,7 +291,7 @@ def build_context(data: dict) -> Context:
     slots = load_slots(data.get("performances"), zone)
     walk = float(data.get("walking_minutes", DEFAULT_WALK_MINUTES))
     member_ids = sorted({str(m) for m in data.get("members") or []})
-    priorities = {(str(p["user_id"]), str(p["artist_id"])): p["priority"] for p in data.get("preferences") or []}
+    priorities = {(str(p["user_id"]), str(p["artist_id"])): p["priority"] for p in data.get("preferences") or []} # turns list of artist preferences into a lookup table
     members = []
     for user_id in member_ids:
         member = Member(user_id)
@@ -429,7 +430,7 @@ def plan_together(ctx: Context) -> dict:
 
     limits = [m.max_walk for m in ctx.members if m.max_walk is not None]
     penalty = WALK_PENALTY * sum(m.fewer_walks for m in ctx.members)
-    path = best_path(ctx.slots, gain, lambda s: bool(attendees(s)), ctx.walk_minutes, min(limits) if limits else None, penalty)
+    path = best_path(ctx.slots, gain, lambda s: bool(attendees(s)), ctx.walk_minutes, min(limits) if limits else None, penalty)     # lambda function returns True if at least one member is able to attend the slot
     return {m.user_id: [s for s, _ in path if s.id not in m.blocked] for m in ctx.members}
 
 
@@ -439,11 +440,11 @@ def plan_coordinated(ctx: Context, together_bonus: float, must_bonus: float, sta
     The togetherness bonus never applies to sets a member values below zero, so nobody
     is planned into a set they marked skip just to follow friends.
     """
-    assignment = {m.user_id: list(start.get(m.user_id, [])) for m in ctx.members}
+    assignment = {m.user_id: list(start.get(m.user_id, [])) for m in ctx.members} # Each member gets a starting list of sets taken from start
     for _ in range(MAX_ROUNDS):
         changed = False
-        for member in ctx.members:
-            others = Counter(s.id for o in ctx.members if o is not member for s in assignment[o.user_id])
+        for member in ctx.members: # each round recalculates the best path for each member based on where the others are 
+            others = Counter(s.id for o in ctx.members if o is not member for s in assignment[o.user_id]) # counts wehre the others are
 
             def gain(slot, late, member=member, others=others):
                 value = member.value(slot)
@@ -452,7 +453,7 @@ def plan_coordinated(ctx: Context, together_bonus: float, must_bonus: float, sta
                 return (value + bonus + friends) * fraction(slot, late)
 
             path = [s for s, _ in best_path(
-                ctx.slots, gain, lambda s, member=member: s.id not in member.blocked,
+                ctx.slots, gain, lambda s, member=member: s.id not in member.blocked, # lambda function checkes if the member is allowed to attend taht slot
                 ctx.walk_minutes, member.max_walk, WALK_PENALTY if member.fewer_walks else 0.0)]
             if [s.id for s in path] != [s.id for s in assignment[member.user_id]]:
                 assignment[member.user_id] = path
@@ -646,11 +647,11 @@ def generate_options(data: dict) -> list[ScheduleOption]:
     signatures: dict = {}
     for key in STRATEGY_ORDER:
         plans = {m.user_id: finalize(ctx, m, raw[key][m.user_id]) for m in ctx.members}
-        if not any(plan["visits"] for plan in plans.values()):
+        if not any(plan["visits"] for plan in plans.values()): # skip if nobody has any sets
             continue
-        signature = tuple((uid, tuple(s.id for s, _ in plans[uid]["visits"])) for uid in sorted(plans))
-        if signature in signatures:
-            signatures[signature]["same_as"].append(key)
+        signature = tuple((uid, tuple(s.id for s, _ in plans[uid]["visits"])) for uid in sorted(plans)) # fingerprint of the member to the sets they are seeing in sorted order of the user id
+        if signature in signatures: # if a duplicate plan already exists
+            signatures[signature]["same_as"].append(key) # remove duplicate plan by merging, part of details "same_as" (ex: same as: max_together)
             continue
         details, score = describe(ctx, key, plans)
         if not details["feasibility"]["feasible"]:
@@ -673,7 +674,7 @@ def load_scheduling_data(db, group_id) -> dict:
     performances = [dict(r) for r in db.execute(
         "SELECT p.id, p.artist_id, a.name AS artist_name, p.stage_id, s.name AS stage_name, p.start_time, p.end_time "
         "FROM performances p JOIN artists a ON a.id=p.artist_id JOIN stages s ON s.id=p.stage_id "
-        "WHERE p.festival_id=? ORDER BY p.start_time, p.id", (group["festival_id"],))]
+        f"WHERE p.festival_id=? AND {visible('p')} ORDER BY p.start_time, p.id", (group["festival_id"], group["id"]))]
     preferences = [dict(r) for r in db.execute(
         "SELECT user_id, artist_id, priority FROM artist_preferences WHERE group_id=? ORDER BY user_id, artist_id", (group["id"],))]
     constraints = []
