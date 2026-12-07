@@ -3,7 +3,7 @@
 Two code files, plus `backend/tests/test_ai.py`:
 
 - `backend/ai.py`: the routes, the constraint types, and the two LLM roles: the parser (request text → constraints)
-  and the judge (which generated option fits the request best).
+  and the coordinator (it proposes a constraint and the engine builds the options again).
 - `backend/ai_explain.py`: the explanations, built from the group's data without the LLM: conflicts between chosen sets
   (`explain_conflicts`) and what a generated option changes for a member (`explain_changes`).
 
@@ -17,7 +17,7 @@ Built as a demo: the normal flows work on real data; unusual input is not handle
 | POST | `/groups/{id}/constraints` | Check and save one constraint. |
 | GET | `/groups/{id}/constraints` | All constraints of the group. |
 | DELETE | `/groups/{id}/constraints/{cid}` | Delete one constraint of the group. |
-| POST | `/groups/{id}/ai/suggest-schedules` | Text → constraints for this run only, added to the saved ones → Agent 4 engine → options (stored in `schedule_options`), one of them marked as the AI pick. |
+| POST | `/groups/{id}/ai/suggest-schedules` | Text → constraints for this run only, added to the saved ones → Agent 4 engine → options → coordinator loop (below) → options stored in `schedule_options`. |
 | POST | `/groups/{id}/ai/explain-conflict` | `performance_ids` → plain-text explanation and a recommended alternative, from real data. |
 
 Errors: 403 not a member, 422 unknown constraint type / missing parameter / unknown artist or stage / nothing understood,
@@ -63,11 +63,23 @@ lists it in the option's `feasibility.notes`.
 which loads the group's data and saved constraints and adds the typed ones. The options are stored with `store_options`
 so one can be applied through `POST /schedule-options/{option_id}/apply`. The typed constraints are not saved.
 
-Before the options are stored, `judge_options` asks the LLM a second time, in a different role (`JUDGE_PROMPT`): it gets
-the request and the engine's summary of each option and answers `{"best": 2, "reason": "..."}`. The reason is written into
-that option's `explanation` ("AI pick: It keeps the whole group together. Max togetherness: ..."), which the app shows
-under "Why this plan?". The judge never changes a schedule. If its call fails or its answer cannot be used, the options
-are returned without an AI pick.
+Before the options are stored, `negotiate` lets the LLM improve them, in a second role (`COORDINATOR_PROMPT`).
+The engine already lists each member's tradeoffs in an option ("Arrives 10 min late to Vale ..."). Up to `MAX_ROUNDS` (2) times:
+
+1. Take the option with the fewest tradeoffs. If it has none, stop.
+2. Send its tradeoffs to the coordinator as numbered lines. It answers
+   `{"tradeoff": 1, "draft": {"type": "max_walking_time", "max_minutes": 0}, "reason": "..."}`.
+3. The draft is grounded and checked like a parsed one (`build_constraints`) and belongs to the member who has that tradeoff.
+4. The engine runs again with that constraint added. The new options are kept only if their best one has fewer tradeoffs
+   than before; its `explanation` then starts with "AI adjusted this plan: " and the coordinator's reason, which the app
+   shows under "Why this plan?". Otherwise the loop stops and the earlier options stay.
+
+The coordinator only proposes constraints; every schedule is built by the engine. If its call fails or its answer cannot
+be used, the first options are returned unchanged.
+
+On the demo data: the organizer arrives 10 min late to Vale in the Balanced option. With `max_walking_time` 0 for them the
+engine returns a plan with no tradeoffs and 0 stage changes instead of 1, at the cost of less time with friends
+(93% → 75% of sets shared) and a lower total preference score (19.83 → 18.0).
 
 ## AI techniques, and where each one is in `ai.py`
 
@@ -75,9 +87,9 @@ are returned without an AI pick.
 |---|---|---|
 | Context engineering (retrieval from the database into the prompt) | `parse_text`: `artists`, `stages`, `message` | The LLM sees the festival's real names. |
 | Self-correction | `parse_text`: the `try` / `except` | A rejected answer goes back to the LLM with the reason, once. |
-| Multi-agent (two roles) | `ask_llm(prompt, text)` with `PARSER_PROMPT` or `JUDGE_PROMPT` | One call function, two jobs. |
-| LLM-as-judge | `judge_options` | Picks the option that fits the request and says why. |
-| Fallback | `suggest_schedules`: the `try` / `except` | A failed judge does not fail the request. |
+| Multi-agent (two roles) | `ask_llm(prompt, text)` with `PARSER_PROMPT` or `COORDINATOR_PROMPT` | One call function, two jobs. |
+| Iterative loop with the engine as the tool | `negotiate` | The coordinator proposes a constraint, the engine runs again, the result is kept only if it is better. |
+| Fallback | `suggest_schedules`: the `try` / `except` | A failed coordinator does not fail the request. |
 
 ## Conflict explanation (`explain_conflicts` in `ai_explain.py`)
 
@@ -135,7 +147,9 @@ schedule that is applied at that moment.
 - `explain_changes` compares with the applied schedule only. Before any option has been applied every set is listed as added.
   Only a missing required artist counts as a request that cannot be met; other constraints show up as changes.
   It explains the plan of the member who generates the options, not the other members' plans.
-- The judge only reads each option's summary (must-sees covered, time with friends), not the full plan, and marks one option.
-  It does not reorder the options or ask the engine for new ones.
+- The coordinator only sees the tradeoffs of one option, and "better" only means fewer tradeoffs: an adjusted plan can score
+  lower on other measures (time with friends, total preference points).
+- The engine walks 10 minutes between stages, so a `max_walking_time` below 10 keeps a member at one stage.
+- `suggest-schedules` makes up to 4 LLM calls (the parser, its one retry, and one coordinator call per round); the app waits 30 seconds.
 - Self-correction is one retry. The retry is also used when the user really named an artist the festival does not have.
 - The LLM path is tested with a mocked provider only.

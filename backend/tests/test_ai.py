@@ -213,45 +213,74 @@ def test_suggest_uses_saved_and_typed_constraints(client, login, llm, db_path):
     assert [c["type"] for c in client.get(CONSTRAINTS).json()] == ["excluded_artist"]
 
 
-def test_judge_picks_an_option_and_says_why(client, login, llm):
+LATE_TO_VALE = "Arrives 10 min late to Vale (Canopy, 10:00-11:00) after walking from another stage"
+
+
+def details_of(response):
+    return [json.loads(option["details_json"]) for option in response.json()["options"]]
+
+
+def test_coordinator_proposes_a_constraint_and_the_engine_runs_again(client, login, llm):
     login(MEMBER)
-    # First the parser's answer, then the judge's.
+    # The parser finds no request. The best plan has one tradeoff (the organizer is late to Vale), so the
+    # coordinator is asked, and it answers with a constraint for that member.
     llm.replies = [
         {"drafts": []},
-        {"best": 2, "reason": "It keeps the whole group together."},
+        {"tradeoff": 1, "draft": {"type": "max_walking_time", "max_minutes": 0}, "reason": "Staying at one stage means nobody is late."},
     ]
-    options = client.post(SUGGEST, json={"text": "I want to stay with my friends"}).json()["options"]
-    first = json.loads(options[0]["details_json"])
-    second = json.loads(options[1]["details_json"])
-    # Only the picked option carries the judge's reason; the app shows it under "Why this plan?".
-    assert second["explanation"] == f"AI pick: It keeps the whole group together. {second['summary']}"
-    assert "explanation" not in first
+    response = client.post(SUGGEST, json={"text": "plan our day"})
+    assert response.status_code == 200
 
-    # The judge is a second role: its own prompt, and a message with the request and every option's summary.
+    # The coordinator is a second role: its own prompt, and the plan's tradeoffs as numbered lines.
     system, message = llm.sent[1]
-    assert system["content"] == ai.JUDGE_PROMPT
-    assert "Request: I want to stay with my friends" in message["content"]
-    assert f"Option 1: {first['summary']}" in message["content"]
-    assert f"Option 2: {second['summary']}" in message["content"]
+    assert system["content"] == ai.COORDINATOR_PROMPT
+    assert message["content"] == f"Tradeoff 1: {LATE_TO_VALE}"
+
+    # The engine ran again with that constraint, owned by the member who had the tradeoff.
+    adjusted = [details for details in details_of(response) if "explanation" in details]
+    assert len(adjusted) == 1
+    plan = adjusted[0]
+    assert {"user_id": CREATOR, "type": "max_walking_time", "parameters": {"max_minutes": 0}} in plan["constraints_applied"]
+    # The new plan has no tradeoffs left, and its explanation carries the coordinator's reason.
+    assert all(member["tradeoffs"] == [] for member in plan["members"])
+    assert plan["explanation"] == f"AI adjusted this plan: Staying at one stage means nobody is late. {plan['summary']}"
+    # With nothing left to fix, the loop stops without asking the coordinator again.
+    assert len(llm.sent) == 2
 
 
-def test_judge_failure_still_returns_the_options(client, login, llm, monkeypatch):
+def test_adjustment_that_does_not_help_is_dropped(client, login, llm):
+    login(MEMBER)
+    # Asking for more time together does not remove the late arrival, so the first options are kept.
+    llm.replies = [
+        {"drafts": []},
+        {"tradeoff": 1, "draft": {"type": "togetherness"}, "reason": "Stay together."},
+    ]
+    response = client.post(SUGGEST, json={"text": "plan our day"})
+    assert response.status_code == 200
+    for details in details_of(response):
+        assert details["constraints_applied"] == []
+        assert "explanation" not in details
+    assert len(llm.sent) == 2
+
+
+def test_coordinator_failure_still_returns_the_options(client, login, llm, monkeypatch):
     login(MEMBER)
 
-    # The provider answers the parser, then stops answering before the judge's turn.
+    # The provider answers the parser, then stops answering before the coordinator's turn.
     def parser_then_timeout(url, **kwargs):
         if llm.sent:
             raise httpx.TimeoutException("slow")
         return llm(url, **kwargs)
     monkeypatch.setattr(ai.httpx, "post", parser_then_timeout)
 
-    response = client.post(SUGGEST, json={"text": "I want to stay with my friends"})
+    response = client.post(SUGGEST, json={"text": "plan our day"})
     assert response.status_code == 200
-    # Fallback: the options come back as the engine made them, with no AI pick.
-    options = response.json()["options"]
+    # Fallback: the options come back as the engine first made them.
+    options = details_of(response)
     assert len(options) == 2
-    for option in options:
-        assert "explanation" not in json.loads(option["details_json"])
+    for details in options:
+        assert details["constraints_applied"] == []
+        assert "explanation" not in details
 
 
 # ---------------------------------------------------------------- what a generated option changes

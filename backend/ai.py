@@ -1,7 +1,7 @@
 """AI module: the routes, the constraint types, and the two LLM roles.
 
 Read top to bottom: the six routes, the constraint check, the parser (request text -> constraints),
-then the judge (which generated option fits the request best).
+then the coordinator (it proposes a constraint and the engine builds the options again).
 The explanations (conflicts, what an option changes) use no LLM and live in ai_explain.py.
 
 The LLM is configured from the environment: AI_API_KEY, AI_BASE_URL (default OpenAI), AI_MODEL (default gpt-6-luna).
@@ -61,9 +61,9 @@ def suggest_schedules(group_id: UUID, body: NaturalLanguageRequest, user=Depends
     # The engine adds the typed constraints to the saved ones for this run; the typed ones are not saved.
     options = generate_schedule_options(group_id, typed_constraints, db)
     try:
-        judge_options(body.text, options)
-    except (HTTPException, LookupError, TypeError):
-        # Fallback: if the judge fails or its answer cannot be used, the options go out without an AI pick.
+        options = negotiate(db, group_id, typed_constraints, options)
+    except (HTTPException, LookupError, TypeError, ValueError):
+        # Fallback: if the coordinator fails or its answer cannot be used, the first options go out unchanged.
         pass
     # Store the options so one can be applied with POST /schedule-options/{option_id}/apply.
     store_options(db, options)
@@ -219,24 +219,59 @@ def parse_text(db, group_id, user_id, text):
         return build_constraints(drafts, lineup, user_id)
 
 
-# ---------------------------------------------------------------- judging the options
+# ---------------------------------------------------------------- negotiating the options
 
-# The second LLM role. The parser turned the request into constraints and the engine built the options;
-# the judge reads the request again and says which option fits it best.
+# The second LLM role. The engine lists each member's tradeoffs in an option ("Arrives 10 min late to ...").
+# The coordinator reads them and proposes one new constraint; the engine, used as its tool, builds new options.
+# The LLM never writes a schedule.
 
-JUDGE_PROMPT = """You judge schedule options for a festival-goer.
-You get their request and a summary of each option. Pick the option that fits the request best.
-Reply with JSON only: {"best": <option number>, "reason": "<one sentence for the user>"}."""
+MAX_ROUNDS = 2
+
+COORDINATOR_PROMPT = """You coordinate a festival group's schedule.
+You get the numbered tradeoffs the current plan makes. Pick one that a new constraint can remove.
+Reply with JSON only: {"tradeoff": <number>, "draft": {...}, "reason": "<one sentence for the group>"}.
+The draft is a constraint for the member who has that tradeoff. It has "type", one of:
+max_walking_time ("max_minutes": 0 keeps them at one stage, so they never arrive late),
+required_artist ("artist": an artist they must not miss), excluded_artist ("artist": an artist they will not sit through)."""
 
 
-def judge_options(text, options):
-    """Ask the judge for the best option and write its reason into that option's explanation."""
-    lines = [f"Request: {text}"]
-    for number, option in enumerate(options, start=1):
-        details = json.loads(option.details_json)
-        lines.append(f"Option {number}: {details['summary']}")
-    verdict = ask_llm(JUDGE_PROMPT, "\n".join(lines))
-    best = options[verdict["best"] - 1]
-    details = json.loads(best.details_json)
-    details["explanation"] = f"AI pick: {verdict['reason']} {details['summary']}"
-    best.details_json = json.dumps(details)
+def tradeoffs_in(option):
+    """Every tradeoff the engine lists in an option, each with the member it belongs to."""
+    details = json.loads(option.details_json)
+    tradeoffs = []
+    for member in details["members"]:
+        for text in member["tradeoffs"]:
+            tradeoffs.append((member["user_id"], text))
+    return tradeoffs
+
+
+def fewest_tradeoffs(options):
+    return min(options, key=lambda option: len(tradeoffs_in(option)))
+
+
+def negotiate(db, group_id, constraints, options):
+    """Up to MAX_ROUNDS times: the coordinator proposes a constraint and the engine runs again. Returns the options to show."""
+    lineup = load_lineup(db, group_id)
+    reasons = []
+    for round_number in range(MAX_ROUNDS):
+        tradeoffs = tradeoffs_in(fewest_tradeoffs(options))
+        if not tradeoffs:
+            break
+        lines = []
+        for number, (user_id, text) in enumerate(tradeoffs, start=1):
+            lines.append(f"Tradeoff {number}: {text}")
+        answer = ask_llm(COORDINATOR_PROMPT, "\n".join(lines))
+        # The constraint belongs to the member whose tradeoff the coordinator picked.
+        user_id = tradeoffs[answer["tradeoff"] - 1][0]
+        constraints = constraints + build_constraints([answer["draft"]], lineup, user_id)
+        new_options = generate_schedule_options(group_id, constraints, db)
+        best = fewest_tradeoffs(new_options)
+        # Keep the change only if it leaves fewer tradeoffs than before.
+        if len(tradeoffs_in(best)) >= len(tradeoffs):
+            break
+        reasons.append(answer["reason"])
+        details = json.loads(best.details_json)
+        details["explanation"] = f"AI adjusted this plan: {' '.join(reasons)} {details['summary']}"
+        best.details_json = json.dumps(details)
+        options = new_options
+    return options
