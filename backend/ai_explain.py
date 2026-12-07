@@ -1,72 +1,73 @@
 """Explain conflicts between chosen performances, using only data from the database."""
-import json
-from datetime import datetime
 from itertools import combinations
+from fastapi import HTTPException
+from .scheduling_engine import clock, parse_time
 
 
-def clock(moment, zone):
-    return moment.astimezone(zone).strftime("%H:%M")
+def pick_performances(data, performance_ids):
+    """The chosen performances from the group's lineup, sorted by start. 404 if one is not on the lineup."""
+    by_id = {}
+    for performance in data["performances"]:
+        by_id[performance["id"]] = performance
+    chosen = []
+    for performance_id in performance_ids:
+        performance = by_id.get(str(performance_id))
+        if performance is None:
+            raise HTTPException(404, f"Performance {performance_id} is not part of this group's festival")
+        # Parse the times once so the checks below can compare and subtract them.
+        performance["start"] = parse_time(performance["start_time"])
+        performance["end"] = parse_time(performance["end_time"])
+        chosen.append(performance)
+    return sorted(chosen, key=lambda performance: performance["start"])
 
 
 def label(performance, zone):
-    return f"{performance['artist']} ({performance['stage']}, {clock(performance['start'], zone)}-{clock(performance['end'], zone)})"
+    """E.g. 'Nova (Grove, 09:00-10:00)', with clock times in the festival's zone."""
+    start = clock(performance["start"], zone)
+    end = clock(performance["end"], zone)
+    return f"{performance['artist_name']} ({performance['stage_name']}, {start}-{end})"
 
 
-def overlap_minutes(a, b):
-    """Minutes two time spans share; zero or negative means no overlap."""
-    start = max(a["start"], b["start"])
-    end = min(a["end"], b["end"])
+def minutes(start, end):
+    """Whole minutes from start to end; negative if end comes first."""
     return int((end - start).total_seconds() // 60)
 
 
-def must_see_fans(db, group_id, performance_id):
-    """Names of group members who marked this performance's artist as must-see."""
+def overlap_minutes(first, second):
+    """Minutes two performances share; zero or negative means they do not overlap."""
+    start = max(first["start"], second["start"])
+    end = min(first["end"], second["end"])
+    return minutes(start, end)
+
+
+def must_see_fans(db, group_id, artist_id):
+    """Names of the group members who marked this artist as must-see."""
     rows = db.execute(
-        "SELECT u.name FROM artist_preferences ap JOIN users u ON u.id=ap.user_id JOIN performances p ON p.artist_id=ap.artist_id "
-        "WHERE ap.group_id=? AND p.id=? AND ap.priority='must_see' ORDER BY u.name", (group_id, performance_id))
+        "SELECT u.name FROM artist_preferences ap JOIN users u ON u.id=ap.user_id "
+        "WHERE ap.group_id=? AND ap.artist_id=? AND ap.priority='must_see' ORDER BY u.name", (str(group_id), artist_id))
     return [row["name"] for row in rows]
 
 
-def saved_breaks(db, group_id):
-    """Break constraints saved for this group, with the member's name."""
-    rows = db.execute("SELECT u.name, c.parameters_json FROM scheduling_constraints c LEFT JOIN users u ON u.id=c.user_id WHERE c.group_id=? AND c.type='break'", (group_id,))
-    breaks = []
-    for row in rows:
-        params = json.loads(row["parameters_json"])
-        breaks.append({
-            "who": row["name"] or "The group",
-            "label": params["label"] or "break",
-            "minutes": params["duration_minutes"],
-            "start": datetime.fromisoformat(params["start"]),
-            "end": datetime.fromisoformat(params["end"]),
-        })
-    return breaks
-
-
 def explain_conflicts(db, group_id, performances, zone):
-    """One sentence per real problem: overlaps, missed must-sees, stage changes, breaks.
+    """One sentence per problem: overlapping sets, the must-sees an overlap costs, and stage changes.
 
-    Clock times in the sentences are shown in `zone`, the festival's timezone.
+    `performances` comes from pick_performances. Clock times are shown in `zone`, the festival's timezone.
     """
     lines = []
-    for a, b in combinations(performances, 2):
-        minutes = overlap_minutes(a, b)
-        if minutes <= 0:
+    for first, second in combinations(performances, 2):
+        shared = overlap_minutes(first, second)
+        if shared <= 0:
             continue
-        lines.append(f"{label(a, zone)} and {label(b, zone)} overlap by {minutes} min.")
+        lines.append(f"{label(first, zone)} and {label(second, zone)} overlap by {shared} min.")
         # Whichever set the group picks, fans of the other one miss a must-see.
-        for kept, dropped in ((a, b), (b, a)):
-            fans = must_see_fans(db, group_id, dropped["id"])
+        for kept, dropped in ((first, second), (second, first)):
+            fans = must_see_fans(db, group_id, dropped["artist_id"])
             if fans:
-                lines.append(f"Picking {kept['artist']} skips {dropped['artist']}, a must-see for {', '.join(fans)}.")
-    for a, b in zip(performances, performances[1:]):
-        if a["stage"] != b["stage"] and overlap_minutes(a, b) <= 0:
-            gap = int((b["start"] - a["end"]).total_seconds() // 60)
-            lines.append(f"Going from {a['stage']} to {b['stage']} after {a['artist']} leaves {gap} min to walk.")
-    for brk in saved_breaks(db, group_id):
-        for performance in performances:
-            if overlap_minutes(performance, brk) > 0:
-                lines.append(f"{label(performance, zone)} falls in {brk['who']}'s {brk['label']} window ({clock(brk['start'], zone)}-{clock(brk['end'], zone)}, needs {brk['minutes']} min).")
+                lines.append(f"Picking {kept['artist_name']} skips {dropped['artist_name']}, a must-see for {', '.join(fans)}.")
+    for first, second in zip(performances, performances[1:]):
+        gap = minutes(first["end"], second["start"])
+        if first["stage_id"] != second["stage_id"] and gap >= 0:
+            lines.append(f"Going from {first['stage_name']} to {second['stage_name']} after {first['artist_name']} leaves {gap} min to walk.")
     if not lines:
-        return "No conflicts found: these performances don't overlap and don't affect any must-see or saved break."
+        return "No conflicts found: these performances don't overlap and need no walk between stages."
     return "\n".join(lines)
