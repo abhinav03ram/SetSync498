@@ -1,20 +1,24 @@
 import json
 import httpx
 import pytest
+from fastapi import HTTPException
 from backend import ai_parser
+from backend.ai_changes import explain_changes
 from backend.main import app
 from backend.dependencies import current_user
 from backend.database import transaction
 from backend.seed import seed, uid
+from backend.scheduling_engine import generate_schedule_options
 
 GROUP = uid(50)
-MEMBER, OUTSIDER = uid(2), uid(99)
-NOVA, LUMEN, KESTREL, GROVE = uid(30), uid(32), uid(34), uid(20)
+CREATOR, MEMBER, OUTSIDER = uid(1), uid(2), uid(99)
+NOVA, ECHO, LUMEN, KESTREL, GROVE = uid(30), uid(31), uid(32), uid(34), uid(20)
 NOVA_SET, ECHO_SET, LUMEN_SET, VALE_SET = uid(40), uid(41), uid(42), uid(43)
 CONSTRAINTS = f"/api/v1/groups/{GROUP}/constraints"
 PARSE = f"/api/v1/groups/{GROUP}/ai/parse-request"
 SUGGEST = f"/api/v1/groups/{GROUP}/ai/suggest-schedules"
 EXPLAIN = f"/api/v1/groups/{GROUP}/ai/explain-conflict"
+OPTIONS = f"/api/v1/groups/{GROUP}/schedule-options"
 
 
 @pytest.fixture
@@ -170,6 +174,50 @@ def test_suggest_uses_saved_and_typed_constraints(client, login, llm, db_path):
         stored = {row["id"] for row in db.execute("SELECT id FROM schedule_options")}
     assert stored == {o["id"] for o in options}
     assert [c["type"] for c in client.get(CONSTRAINTS).json()] == ["excluded_artist"]
+
+
+# ---------------------------------------------------------------- what a generated option changes
+
+def explained_options(db_path):
+    """What Agent 4's generate route returns once it calls explain_changes: options for the saved constraints, explained."""
+    with transaction(db_path) as db:
+        options = generate_schedule_options(GROUP, db=db)
+        options = explain_changes(db, GROUP, MEMBER, options)
+    return [json.loads(option.details_json) for option in options]
+
+
+def test_option_explains_what_changes_on_my_schedule(client, login, db_path):
+    # The organizer applies the first option, so this member's schedule is Nova, Lumen, Kestrel, Mira Sol.
+    login(CREATOR)
+    first = client.post(f"{OPTIONS}/generate").json()["options"][0]
+    assert client.post(f"{OPTIONS}/{first['id']}/apply").status_code == 200
+
+    # The member confirms a new constraint; the options generated next say what they change for this member.
+    login(MEMBER)
+    client.post(CONSTRAINTS, json=constraint("excluded_artist", {"artist_id": KESTREL}))
+    balanced, together = explained_options(db_path)
+    assert balanced["explanation"].startswith(balanced["summary"])
+    assert "this plan adds nothing and drops Kestrel (Grove, 11:00-12:00)." in balanced["explanation"]
+    assert "adds Vale (Canopy, 10:00-11:00), Harbor (Canopy, 11:00-12:00)" in together["explanation"]
+    assert "drops Lumen (Grove, 10:00-11:00), Kestrel (Grove, 11:00-12:00)." in together["explanation"]
+
+
+def test_option_without_a_current_schedule_lists_every_set_as_added(client, login, db_path):
+    login(MEMBER)
+    balanced = explained_options(db_path)[0]
+    assert "adds Nova (Grove, 09:00-10:00), Lumen (Grove, 10:00-11:00)" in balanced["explanation"]
+    assert "and drops nothing." in balanced["explanation"]
+
+
+def test_required_artist_that_cannot_fit_is_explained_instead_of_options(client, login, db_path):
+    login(MEMBER)
+    # Echo plays at the same time as Nova, this member's must-see, so the engine cannot give them both.
+    client.post(CONSTRAINTS, json=constraint("required_artist", {"artist_id": ECHO}))
+    with pytest.raises(HTTPException) as error:
+        explained_options(db_path)
+    assert error.value.status_code == 422
+    assert "Your request cannot be met" in error.value.detail
+    assert "Echo (Canopy, 09:00-10:00) to see Nova instead" in error.value.detail
 
 
 # ---------------------------------------------------------------- conflict explanation

@@ -1,7 +1,8 @@
 # AI module (Agent 5)
 
 Files: `backend/ai.py` (routes), `ai_constraints.py` (constraint types and the keys they need),
-`ai_parser.py` (LLM call + grounding), `ai_explain.py` (conflict explanation), `tests/test_ai.py`.
+`ai_parser.py` (LLM call + grounding), `ai_explain.py` (conflict explanation), `ai_changes.py` (what a generated option
+changes for a member), `tests/test_ai.py`.
 
 Built as a demo: the normal flows work on real data; unusual input is not handled specially (see Limitations).
 
@@ -71,6 +72,35 @@ i.e. an alternative time. When no set qualifies it says so: "If you keep Vale, n
 
 "No conflicts found" when the sets neither overlap nor change stage.
 
+## Explaining a revised schedule (`ai_changes.py`)
+
+The flow in the app: the member describes a request, `parse-request` returns the constraints, the member checks and saves
+them (`POST /constraints`), then the app generates options with Agent 4's `POST /schedule-options/generate`, which reads
+the saved constraints. `explain_changes(db, group_id, user_id, options)` is the step after the engine has run:
+
+- For each option it compares the member's sets in that option (the engine's `members` entry) with the sets on their
+  current schedule (the group's active schedule: shared sets plus their own) and writes `explanation` into the option's
+  `details_json`: the engine's summary, then
+  "Compared with your current schedule, this plan adds nothing and drops Kestrel (Grove, 11:00-12:00)."
+  The app shows `explanation` under "Why this plan?".
+- If an artist the member required (`required_artist`) is missing from their plan, no options are returned: it raises 422
+  with the engine's own reasons, e.g.
+  "Your request cannot be met: Misses must-see Echo (Canopy, 09:00-10:00) to see Nova instead."
+  The member can delete or change that constraint and generate again.
+
+It is called from the generate route with two lines in `backend/scheduling.py` (Agent 4's file):
+
+```python
+from .ai_changes import explain_changes
+...
+    options = generate_schedule_options(str(group_id), db=db)
+    options = explain_changes(db, group_id, user["id"], options)   # added
+    store_options(db, options)
+```
+
+Repeating the flow refines the schedule: saved constraints add up, and each new set of options is compared with the
+schedule that is applied at that moment.
+
 ## Limitations
 
 - Multi-day festivals: a clock time always means the first day with sets.
@@ -79,4 +109,7 @@ i.e. an alternative time. When no set qualifies it says so: "If you keep Vale, n
 - No walking-time data in the schema: a stage change is reported with the gap in minutes, not judged against a walking time.
   Recommendations use the engine's fixed 10-minute walk between stages; the app's own walking allowance is not sent to the backend.
 - A recommendation only looks at the two sets in conflict, not at the rest of the user's plan.
+- `explain_changes` compares with the applied schedule only. Before any option has been applied every set is listed as added.
+  Only a missing required artist counts as a request that cannot be met; other constraints show up as changes.
+  It explains the plan of the member who generates the options, not the other members' plans.
 - The LLM path is tested with a mocked provider only.
