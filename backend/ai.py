@@ -58,5 +58,5 @@ def suggest_schedules(group_id: UUID, body: NaturalLanguageRequest, user=Depends
 @router.post("/groups/{group_id}/ai/explain-conflict", response_model=ExplanationResponse)
 def explain_conflict(group_id: UUID, body: ConflictRequest, user=Depends(require_member), db=Depends(get_db)):
     performance_ids = [str(performance_id) for performance_id in body.performance_ids]
-    explanation = explain_conflicts(db, group_id, performance_ids)
+    explanation = explain_conflicts(db, group_id, user["id"], performance_ids)
     return ExplanationResponse(explanation=explanation)

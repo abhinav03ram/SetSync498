@@ -14,7 +14,7 @@ Built as a demo: the normal flows work on real data; unusual input is not handle
 | GET | `/groups/{id}/constraints` | All constraints of the group. |
 | DELETE | `/groups/{id}/constraints/{cid}` | Delete one constraint of the group. |
 | POST | `/groups/{id}/ai/suggest-schedules` | Text → constraints for this run only, added to the saved ones → Agent 4 engine → options (stored in `schedule_options`). |
-| POST | `/groups/{id}/ai/explain-conflict` | `performance_ids` → plain-text explanation from real data. |
+| POST | `/groups/{id}/ai/explain-conflict` | `performance_ids` → plain-text explanation and a recommended alternative, from real data. |
 
 Errors: 403 not a member, 422 unknown constraint type / missing parameter / unknown artist or stage / nothing understood,
 502 the LLM call failed, its answer was not the expected JSON, or `AI_API_KEY` is not set.
@@ -57,13 +57,19 @@ so one can be applied through `POST /schedule-options/{option_id}/apply`. The ty
 
 ## Conflict explanation (`ai_explain.py`)
 
-The chosen performances are turned into Agent 4's `Slot` objects (`load_slots`: sorted by start, with a label such as
-`Nova (Grove, 09:00-10:00)` in festival time). For each two sets in a row, one of:
+The lineup is turned into Agent 4's `Slot` objects (`load_slots`: sorted by start, with a label such as
+`Nova (Grove, 09:00-10:00)` in festival time). For each two chosen sets in a row, one of:
 
 - they overlap: both labels and the minutes shared, plus whose must-see is skipped whichever set is kept;
 - they are on different stages: the minutes left to walk.
 
-"No conflicts found" when neither applies.
+Then a recommendation for each choice the user has (keep the first set, or keep the second). `recommend` asks Agent 4's
+`suggest_replacements` for the sets that play during the dropped set and fit next to the kept one, ranked by the user's own
+preferences, and takes the first one the user reaches on time and has not marked skip:
+"To keep Nova, you could swap Vale for Lumen (Grove, 10:00-11:00)." The suggestion can be the same artist's other set,
+i.e. an alternative time. When no set qualifies it says so: "If you keep Vale, no other set fits in place of Nova."
+
+"No conflicts found" when the sets neither overlap nor change stage.
 
 ## Limitations
 
@@ -71,4 +77,6 @@ The chosen performances are turned into Agent 4's `Slot` objects (`load_slots`: 
 - Any group member can add or delete any constraint of the group; the app only offers "whole group" to the organizer.
 - Parameter values are not validated, and performance ids that are not on the group's lineup are ignored by explain-conflict.
 - No walking-time data in the schema: a stage change is reported with the gap in minutes, not judged against a walking time.
+  Recommendations use the engine's fixed 10-minute walk between stages; the app's own walking allowance is not sent to the backend.
+- A recommendation only looks at the two sets in conflict, not at the rest of the user's plan.
 - The LLM path is tested with a mocked provider only.

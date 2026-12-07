@@ -9,7 +9,7 @@ from backend.seed import seed, uid
 
 GROUP = uid(50)
 MEMBER, OUTSIDER = uid(2), uid(99)
-NOVA, KESTREL, GROVE = uid(30), uid(34), uid(20)
+NOVA, LUMEN, KESTREL, GROVE = uid(30), uid(32), uid(34), uid(20)
 NOVA_SET, ECHO_SET, LUMEN_SET, VALE_SET = uid(40), uid(41), uid(42), uid(43)
 CONSTRAINTS = f"/api/v1/groups/{GROUP}/constraints"
 PARSE = f"/api/v1/groups/{GROUP}/ai/parse-request"
@@ -187,16 +187,37 @@ def test_explain_overlap_and_competing_must_sees(client, login):
     assert "Echo (Canopy, 09:00-10:00) and Nova (Grove, 09:00-10:00) overlap by 60 min." in text
     assert "Picking Nova skips Echo, a must-see for Jordan." in text
     assert "Picking Echo skips Nova, a must-see for Alex, Sam." in text
+    # Nothing else plays during that hour, so the explanation says there is no alternative.
+    assert "If you keep Nova, no other set fits in place of Echo." in text
+    assert "If you keep Echo, no other set fits in place of Nova." in text
 
 
-def test_explain_stage_change_and_no_conflict(client, login):
+def test_explain_overlap_recommends_a_later_set(client, login, db_path):
+    # An extra Lumen set that overlaps Nova's; Lumen's regular set comes right after Nova on the same stage.
+    extra_set = uid(47)
+    with transaction(db_path) as db:
+        db.execute("INSERT INTO performances(id,festival_id,artist_id,stage_id,start_time,end_time) VALUES (?,?,?,?,?,?)", (extra_set, uid(10), LUMEN, GROVE, "2026-11-12T14:30:00+00:00", "2026-11-12T15:30:00+00:00"))
+    login(MEMBER)
+    text = explain(client, [NOVA_SET, extra_set]).json()["explanation"]
+    assert "Nova (Grove, 09:00-10:00) and Lumen (Grove, 09:30-10:30) overlap by 30 min." in text
+    assert "To keep Nova, you could swap Lumen for Lumen (Grove, 10:00-11:00)." in text
+
+
+def test_explain_stage_change_recommends_an_alternative(client, login):
     login(MEMBER)
     text = explain(client, [VALE_SET, NOVA_SET]).json()["explanation"]
-    assert text == "Going from Grove to Canopy after Nova leaves 0 min to walk."
+    assert "Going from Grove to Canopy after Nova leaves 0 min to walk." in text
+    # Lumen plays on Nova's stage during Vale's hour, so swapping Vale for it needs no walk.
+    assert "To keep Nova, you could swap Vale for Lumen (Grove, 10:00-11:00)." in text
+    # The only other set during Nova's hour is Echo, which this member marked skip.
+    assert "If you keep Vale, no other set fits in place of Nova." in text
 
-    # Same stage, back to back: nothing to explain.
+
+def test_explain_no_conflict(client, login):
+    login(MEMBER)
+    # Same stage, back to back: nothing to explain and nothing to recommend.
     text = explain(client, [NOVA_SET, LUMEN_SET]).json()["explanation"]
-    assert text.startswith("No conflicts found")
+    assert text == "No conflicts found: these performances don't overlap and need no walk between stages."
 
 
 def test_ai_routes_require_membership(client, login, llm):
