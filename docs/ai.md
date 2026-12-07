@@ -1,8 +1,10 @@
 # AI module (Agent 5)
 
-Files: `backend/ai.py` (routes), `ai_constraints.py` (constraint types and the keys they need),
-`ai_parser.py` (LLM call + grounding), `ai_explain.py` (conflict explanation), `ai_changes.py` (what a generated option
-changes for a member), `tests/test_ai.py`.
+Two code files, plus `backend/tests/test_ai.py`:
+
+- `backend/ai.py`: the routes, the constraint types, and turning request text into constraints with the LLM.
+- `backend/ai_explain.py`: the explanations, built from the group's data without the LLM: conflicts between chosen sets
+  (`explain_conflicts`) and what a generated option changes for a member (`explain_changes`).
 
 Built as a demo: the normal flows work on real data; unusual input is not handled specially (see Limitations).
 
@@ -33,10 +35,10 @@ Errors: 403 not a member, 422 unknown constraint type / missing parameter / unkn
 | `meetup` | `{"location", "time"}` | `location`, `time` |
 
 Times are timezone-aware ISO-8601. `validate_constraint` only checks that the type is known and its required keys are present
-(`REQUIRED_KEYS` in `ai_constraints.py`). Values are not checked here: the engine ignores a constraint it cannot use and
+(`REQUIRED_KEYS` in `ai.py`). Values are not checked here: the engine ignores a constraint it cannot use and
 lists it in the option's `feasibility.notes`.
 
-## Parsing (`ai_parser.py`)
+## Parsing (`ai.py`)
 
 1. `ask_llm` sends the text to an OpenAI-compatible chat API and reads the `drafts` list from its JSON answer.
    A draft only has names and 24-hour clock times, e.g. `{"type": "required_artist", "artist": "Nova"}`.
@@ -56,12 +58,12 @@ lists it in the option's `feasibility.notes`.
 which loads the group's data and saved constraints and adds the typed ones. The options are stored with `store_options`
 so one can be applied through `POST /schedule-options/{option_id}/apply`. The typed constraints are not saved.
 
-## Conflict explanation (`ai_explain.py`)
+## Conflict explanation (`explain_conflicts` in `ai_explain.py`)
 
 The lineup is turned into Agent 4's `Slot` objects (`load_slots`: sorted by start, with a label such as
 `Nova (Grove, 09:00-10:00)` in festival time). For each two chosen sets in a row, one of:
 
-- they overlap: both labels and the minutes shared, plus whose must-see is skipped whichever set is kept;
+- they overlap: both labels and the minutes shared;
 - they are on different stages: the minutes left to walk.
 
 Then a recommendation for each choice the user has (keep the first set, or keep the second). `recommend` asks Agent 4's
@@ -72,7 +74,7 @@ i.e. an alternative time. When no set qualifies it says so: "If you keep Vale, n
 
 "No conflicts found" when the sets neither overlap nor change stage.
 
-## Explaining a revised schedule (`ai_changes.py`)
+## Explaining a revised schedule (`explain_changes` in `ai_explain.py`)
 
 The flow in the app: the member describes a request, `parse-request` returns the constraints, the member checks and saves
 them (`POST /constraints`), then the app generates options with Agent 4's `POST /schedule-options/generate`, which reads
@@ -91,7 +93,7 @@ the saved constraints. `explain_changes(db, group_id, user_id, options)` is the 
 It is called from the generate route with two lines in `backend/scheduling.py` (Agent 4's file):
 
 ```python
-from .ai_changes import explain_changes
+from .ai_explain import explain_changes
 ...
     options = generate_schedule_options(str(group_id), db=db)
     options = explain_changes(db, group_id, user["id"], options)   # added

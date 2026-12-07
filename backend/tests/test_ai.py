@@ -2,8 +2,8 @@ import json
 import httpx
 import pytest
 from fastapi import HTTPException
-from backend import ai_parser
-from backend.ai_changes import explain_changes
+from backend import ai
+from backend.ai_explain import explain_changes
 from backend.main import app
 from backend.dependencies import current_user
 from backend.database import transaction
@@ -50,7 +50,7 @@ class FakeLLM:
 def llm(monkeypatch):
     fake = FakeLLM()
     monkeypatch.setenv("AI_API_KEY", "test-key")
-    monkeypatch.setattr(ai_parser.httpx, "post", fake)
+    monkeypatch.setattr(ai.httpx, "post", fake)
     return fake
 
 
@@ -138,7 +138,7 @@ def test_llm_failure_is_a_provider_error(client, login, llm, monkeypatch, db_pat
     # A provider that does not answer: no parsed constraints and no schedule options.
     def timeout(url, **kwargs):
         raise httpx.TimeoutException("slow")
-    monkeypatch.setattr(ai_parser.httpx, "post", timeout)
+    monkeypatch.setattr(ai.httpx, "post", timeout)
     assert client.post(PARSE, json={"text": "must see Nova"}).status_code == 502
     assert client.post(SUGGEST, json={"text": "must see Nova"}).status_code == 502
     with transaction(db_path) as db:
@@ -226,15 +226,13 @@ def explain(client, performance_ids):
     return client.post(EXPLAIN, json={"performance_ids": performance_ids})
 
 
-def test_explain_overlap_and_competing_must_sees(client, login):
+def test_explain_overlap_without_an_alternative(client, login):
     login(MEMBER)
     response = explain(client, [NOVA_SET, ECHO_SET])
     assert response.status_code == 200
     text = response.json()["explanation"]
     # Seeded sets start at 14:00 UTC, which is 09:00 at the (Detroit) festival.
     assert "Echo (Canopy, 09:00-10:00) and Nova (Grove, 09:00-10:00) overlap by 60 min." in text
-    assert "Picking Nova skips Echo, a must-see for Jordan." in text
-    assert "Picking Echo skips Nova, a must-see for Alex, Sam." in text
     # Nothing else plays during that hour, so the explanation says there is no alternative.
     assert "If you keep Nova, no other set fits in place of Echo." in text
     assert "If you keep Echo, no other set fits in place of Nova." in text
