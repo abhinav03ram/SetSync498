@@ -2,7 +2,8 @@
 
 Two code files, plus `backend/tests/test_ai.py`:
 
-- `backend/ai.py`: the routes, the constraint types, and turning request text into constraints with the LLM.
+- `backend/ai.py`: the routes, the constraint types, and the two LLM roles: the parser (request text → constraints)
+  and the judge (which generated option fits the request best).
 - `backend/ai_explain.py`: the explanations, built from the group's data without the LLM: conflicts between chosen sets
   (`explain_conflicts`) and what a generated option changes for a member (`explain_changes`).
 
@@ -16,7 +17,7 @@ Built as a demo: the normal flows work on real data; unusual input is not handle
 | POST | `/groups/{id}/constraints` | Check and save one constraint. |
 | GET | `/groups/{id}/constraints` | All constraints of the group. |
 | DELETE | `/groups/{id}/constraints/{cid}` | Delete one constraint of the group. |
-| POST | `/groups/{id}/ai/suggest-schedules` | Text → constraints for this run only, added to the saved ones → Agent 4 engine → options (stored in `schedule_options`). |
+| POST | `/groups/{id}/ai/suggest-schedules` | Text → constraints for this run only, added to the saved ones → Agent 4 engine → options (stored in `schedule_options`), one of them marked as the AI pick. |
 | POST | `/groups/{id}/ai/explain-conflict` | `performance_ids` → plain-text explanation and a recommended alternative, from real data. |
 
 Errors: 403 not a member, 422 unknown constraint type / missing parameter / unknown artist or stage / nothing understood,
@@ -40,11 +41,15 @@ lists it in the option's `feasibility.notes`.
 
 ## Parsing (`ai.py`)
 
-1. `ask_llm` sends the text to an OpenAI-compatible chat API and reads the `drafts` list from its JSON answer.
-   A draft only has names and 24-hour clock times, e.g. `{"type": "required_artist", "artist": "Nova"}`.
+1. `parse_text` builds the message: the festival's artist and stage names from the lineup, then the request.
+   `ask_llm(PARSER_PROMPT, message)` sends it to an OpenAI-compatible chat API and returns the JSON answer; its `drafts`
+   list only has names and 24-hour clock times, e.g. `{"type": "required_artist", "artist": "Nova"}`.
 2. `ground` builds the parameters: `artist` → `artist_id`, `stage` → `stage_id`, `start`/`end`/`time` → timestamps, the rest
    is copied. The lineup comes from Agent 4's `load_scheduling_data`, so ids and dates always come from the database, never from the LLM.
 3. `validate_constraint` checks the result, so what parse returns can be posted to `/constraints` unchanged.
+4. If step 2 or 3 rejects the answer (unknown name, missing field), `parse_text` sends the message again with the reason
+   ("Your last answer was rejected: Unknown artist 'Nova Band' at this festival. Answer again.") and checks the new answer.
+   It does this once; a second rejection is returned as 422.
 
 - Config (environment): `AI_API_KEY` (required), `AI_BASE_URL` (default OpenAI), `AI_MODEL` (default `gpt-6-luna`,
   sent with `reasoning_effort: none`). 20 s timeout.
@@ -57,6 +62,22 @@ lists it in the option's `feasibility.notes`.
 `suggest-schedules` parses the text the same way, then calls Agent 4's `generate_schedule_options(group_id, constraints, db)`,
 which loads the group's data and saved constraints and adds the typed ones. The options are stored with `store_options`
 so one can be applied through `POST /schedule-options/{option_id}/apply`. The typed constraints are not saved.
+
+Before the options are stored, `judge_options` asks the LLM a second time, in a different role (`JUDGE_PROMPT`): it gets
+the request and the engine's summary of each option and answers `{"best": 2, "reason": "..."}`. The reason is written into
+that option's `explanation` ("AI pick: It keeps the whole group together. Max togetherness: ..."), which the app shows
+under "Why this plan?". The judge never changes a schedule. If its call fails or its answer cannot be used, the options
+are returned without an AI pick.
+
+## AI techniques, and where each one is in `ai.py`
+
+| Technique | Where | What it does |
+|---|---|---|
+| Context engineering (retrieval from the database into the prompt) | `parse_text`: `artists`, `stages`, `message` | The LLM sees the festival's real names. |
+| Self-correction | `parse_text`: the `try` / `except` | A rejected answer goes back to the LLM with the reason, once. |
+| Multi-agent (two roles) | `ask_llm(prompt, text)` with `PARSER_PROMPT` or `JUDGE_PROMPT` | One call function, two jobs. |
+| LLM-as-judge | `judge_options` | Picks the option that fits the request and says why. |
+| Fallback | `suggest_schedules`: the `try` / `except` | A failed judge does not fail the request. |
 
 ## Conflict explanation (`explain_conflicts` in `ai_explain.py`)
 
@@ -114,4 +135,7 @@ schedule that is applied at that moment.
 - `explain_changes` compares with the applied schedule only. Before any option has been applied every set is listed as added.
   Only a missing required artist counts as a request that cannot be met; other constraints show up as changes.
   It explains the plan of the member who generates the options, not the other members' plans.
+- The judge only reads each option's summary (must-sees covered, time with friends), not the full plan, and marks one option.
+  It does not reorder the options or ask the engine for new ones.
+- Self-correction is one retry. The retry is also used when the user really named an artist the festival does not have.
 - The LLM path is tested with a mocked provider only.

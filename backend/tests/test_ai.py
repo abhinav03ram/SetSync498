@@ -33,15 +33,25 @@ def login(client, db_path):
 
 
 class FakeLLM:
-    """Stands in for the chat API: answers with the drafts a test sets and remembers the headers it was sent."""
+    """Stands in for the chat API and remembers what it was sent.
+
+    It gives the queued `replies` first, one per call, and after that the `drafts` a test sets.
+    """
 
     def __init__(self):
         self.drafts = []
+        self.replies = []
         self.headers = None
+        self.sent = []
 
     def __call__(self, url, **kwargs):
         self.headers = kwargs["headers"]
-        content = json.dumps({"drafts": self.drafts})
+        # Each call's messages: [system prompt, user message].
+        self.sent.append(kwargs["json"]["messages"])
+        reply = {"drafts": self.drafts}
+        if self.replies:
+            reply = self.replies.pop(0)
+        content = json.dumps(reply)
         body = {"choices": [{"message": {"content": content}}]}
         return httpx.Response(200, json=body, request=httpx.Request("POST", url))
 
@@ -127,9 +137,36 @@ def test_parse_unknown_artist_or_nothing_found(client, login, llm):
     response = client.post(PARSE, json={"text": "must see Taylor Swift"})
     assert response.status_code == 422
     assert "Unknown artist 'Taylor Swift'" in response.json()["message"]
+    # The LLM was asked twice: once for the request, once to correct its rejected answer.
+    assert len(llm.sent) == 2
 
     llm.drafts = []
     assert client.post(PARSE, json={"text": "make it fun"}).status_code == 422
+
+
+def test_parser_is_told_the_festivals_names(client, login, llm):
+    login(MEMBER)
+    llm.drafts = [{"type": "togetherness"}]
+    assert client.post(PARSE, json={"text": "keep us together"}).status_code == 200
+    # Context: the user message carries the lineup's artist and stage names next to the request.
+    message = llm.sent[0][1]["content"]
+    assert "nova" in message and "mira sol" in message and "grove" in message
+    assert "keep us together" in message
+
+
+def test_parser_corrects_a_rejected_answer(client, login, llm):
+    login(MEMBER)
+    # The first answer names an artist the lineup does not have; the second answer fixes it.
+    llm.replies = [
+        {"drafts": [{"type": "required_artist", "artist": "Nova Band"}]},
+        {"drafts": [{"type": "required_artist", "artist": "Nova"}]},
+    ]
+    response = client.post(PARSE, json={"text": "must see the Nova band"})
+    assert response.status_code == 200
+    assert json.loads(response.json()["constraints"][0]["parameters_json"]) == {"artist_id": NOVA}
+    # Self-correction: the second call tells the LLM why its first answer was rejected.
+    assert len(llm.sent) == 2
+    assert "Unknown artist 'Nova Band' at this festival" in llm.sent[1][1]["content"]
 
 
 def test_llm_failure_is_a_provider_error(client, login, llm, monkeypatch, db_path):
@@ -174,6 +211,47 @@ def test_suggest_uses_saved_and_typed_constraints(client, login, llm, db_path):
         stored = {row["id"] for row in db.execute("SELECT id FROM schedule_options")}
     assert stored == {o["id"] for o in options}
     assert [c["type"] for c in client.get(CONSTRAINTS).json()] == ["excluded_artist"]
+
+
+def test_judge_picks_an_option_and_says_why(client, login, llm):
+    login(MEMBER)
+    # First the parser's answer, then the judge's.
+    llm.replies = [
+        {"drafts": []},
+        {"best": 2, "reason": "It keeps the whole group together."},
+    ]
+    options = client.post(SUGGEST, json={"text": "I want to stay with my friends"}).json()["options"]
+    first = json.loads(options[0]["details_json"])
+    second = json.loads(options[1]["details_json"])
+    # Only the picked option carries the judge's reason; the app shows it under "Why this plan?".
+    assert second["explanation"] == f"AI pick: It keeps the whole group together. {second['summary']}"
+    assert "explanation" not in first
+
+    # The judge is a second role: its own prompt, and a message with the request and every option's summary.
+    system, message = llm.sent[1]
+    assert system["content"] == ai.JUDGE_PROMPT
+    assert "Request: I want to stay with my friends" in message["content"]
+    assert f"Option 1: {first['summary']}" in message["content"]
+    assert f"Option 2: {second['summary']}" in message["content"]
+
+
+def test_judge_failure_still_returns_the_options(client, login, llm, monkeypatch):
+    login(MEMBER)
+
+    # The provider answers the parser, then stops answering before the judge's turn.
+    def parser_then_timeout(url, **kwargs):
+        if llm.sent:
+            raise httpx.TimeoutException("slow")
+        return llm(url, **kwargs)
+    monkeypatch.setattr(ai.httpx, "post", parser_then_timeout)
+
+    response = client.post(SUGGEST, json={"text": "I want to stay with my friends"})
+    assert response.status_code == 200
+    # Fallback: the options come back as the engine made them, with no AI pick.
+    options = response.json()["options"]
+    assert len(options) == 2
+    for option in options:
+        assert "explanation" not in json.loads(option["details_json"])
 
 
 # ---------------------------------------------------------------- what a generated option changes

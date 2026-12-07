@@ -1,6 +1,7 @@
-"""AI module: the routes, the constraint types, and turning request text into constraints with the LLM.
+"""AI module: the routes, the constraint types, and the two LLM roles.
 
-Read top to bottom: the six routes, the constraint check, then parsing.
+Read top to bottom: the six routes, the constraint check, the parser (request text -> constraints),
+then the judge (which generated option fits the request best).
 The explanations (conflicts, what an option changes) use no LLM and live in ai_explain.py.
 
 The LLM is configured from the environment: AI_API_KEY, AI_BASE_URL (default OpenAI), AI_MODEL (default gpt-6-luna).
@@ -59,6 +60,11 @@ def suggest_schedules(group_id: UUID, body: NaturalLanguageRequest, user=Depends
     typed_constraints = parse_text(db, group_id, user["id"], body.text)
     # The engine adds the typed constraints to the saved ones for this run; the typed ones are not saved.
     options = generate_schedule_options(group_id, typed_constraints, db)
+    try:
+        judge_options(body.text, options)
+    except (HTTPException, LookupError, TypeError):
+        # Fallback: if the judge fails or its answer cannot be used, the options go out without an AI pick.
+        pass
     # Store the options so one can be applied with POST /schedule-options/{option_id}/apply.
     store_options(db, options)
     return ScheduleGenerationResponse(options=options)
@@ -102,28 +108,29 @@ def validate_constraint(constraint_type, params):
 # ("Nova", "21:00"). ground() then swaps in ids and timestamps from the group's lineup, so ids and dates
 # always come from the database, never from the LLM.
 
-SYSTEM_PROMPT = """Extract festival scheduling requests from the user's text.
+PARSER_PROMPT = """Extract festival scheduling requests from the user's text.
 Reply with JSON only: {"drafts": [...]}. Each draft has "type", one of:
-required_artist, excluded_artist (field "artist": name as written),
-preferred_stage ("stage"), break ("label", "duration_minutes", "start", "end"),
+required_artist, excluded_artist (field "artist"), preferred_stage ("stage"),
+break ("label", "duration_minutes", "start", "end"),
 time_window ("start" and/or "end"; "leave by 9 pm" is end "21:00"),
 togetherness (no fields), max_walking_time (optional "max_minutes"),
 meetup ("location", "time").
 All times are 24-hour "HH:MM". Only include requests the user actually made.
+Write an artist or stage the way the festival's list spells it; if it is not on the list, keep the user's spelling.
 If there are none, reply {"drafts": []}."""
 
 
-def ask_llm(text):
-    """Send the text to the chat API and return the drafts it found. 502 if the call fails or the answer is not that JSON."""
+def ask_llm(prompt, text):
+    """Send one role's prompt and the text to the chat API and return its JSON answer. 502 if the call fails or the answer is not JSON."""
     api_key = os.getenv("AI_API_KEY")
     if not api_key:
         raise HTTPException(502, "AI_API_KEY is not set on the server")
     base_url = os.getenv("AI_BASE_URL", "https://api.openai.com/v1")
     payload = {
         "model": os.getenv("AI_MODEL", "gpt-6-luna"),
-        "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": text}],
+        "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": text}],
         "response_format": {"type": "json_object"},
-        # Pulling fields out of one sentence needs no reasoning; "none" keeps it fast and cheap.
+        # Both roles do a small, fixed job that needs no reasoning; "none" keeps it fast and cheap.
         "reasoning_effort": "none",
         "max_completion_tokens": 800,
     }
@@ -132,7 +139,7 @@ def ask_llm(text):
         response = httpx.post(f"{base_url}/chat/completions", json=payload, headers=headers, timeout=20)
         response.raise_for_status()
         content = response.json()["choices"][0]["message"]["content"]
-        return json.loads(content)["drafts"]
+        return json.loads(content)
     except (httpx.HTTPError, ValueError, KeyError) as error:
         raise HTTPException(502, f"AI request failed: {error}")
 
@@ -185,13 +192,51 @@ def ground(draft, lineup):
     return params
 
 
-def parse_text(db, group_id, user_id, text):
-    """Text to constraints owned by user_id, ready for POST /constraints. Nothing is saved here."""
-    drafts = ask_llm(text)
-    lineup = load_lineup(db, group_id)
+def build_constraints(drafts, lineup, user_id):
+    """Ground and check every draft. 422 if a name is not in the lineup or a draft is missing a field."""
     constraints = []
     for draft in drafts:
         params = ground(draft, lineup)
         validate_constraint(draft["type"], params)
         constraints.append(ConstraintCreateRequest(user_id=user_id, type=draft["type"], parameters_json=json.dumps(params)))
     return constraints
+
+
+def parse_text(db, group_id, user_id, text):
+    """Text to constraints owned by user_id, ready for POST /constraints. Nothing is saved here."""
+    lineup = load_lineup(db, group_id)
+    # Context: the LLM gets the festival's real names, so it can match what the user wrote to one of them.
+    artists = ", ".join(lineup["artists"])
+    stages = ", ".join(lineup["stages"])
+    message = f"Artists at this festival: {artists}\nStages: {stages}\nRequest: {text}"
+    drafts = ask_llm(PARSER_PROMPT, message)["drafts"]
+    try:
+        return build_constraints(drafts, lineup, user_id)
+    except HTTPException as error:
+        # Self-correction: tell the LLM why its answer was rejected and let it answer one more time.
+        retry = f"{message}\nYour last answer was rejected: {error.detail}. Answer again."
+        drafts = ask_llm(PARSER_PROMPT, retry)["drafts"]
+        return build_constraints(drafts, lineup, user_id)
+
+
+# ---------------------------------------------------------------- judging the options
+
+# The second LLM role. The parser turned the request into constraints and the engine built the options;
+# the judge reads the request again and says which option fits it best.
+
+JUDGE_PROMPT = """You judge schedule options for a festival-goer.
+You get their request and a summary of each option. Pick the option that fits the request best.
+Reply with JSON only: {"best": <option number>, "reason": "<one sentence for the user>"}."""
+
+
+def judge_options(text, options):
+    """Ask the judge for the best option and write its reason into that option's explanation."""
+    lines = [f"Request: {text}"]
+    for number, option in enumerate(options, start=1):
+        details = json.loads(option.details_json)
+        lines.append(f"Option {number}: {details['summary']}")
+    verdict = ask_llm(JUDGE_PROMPT, "\n".join(lines))
+    best = options[verdict["best"] - 1]
+    details = json.loads(best.details_json)
+    details["explanation"] = f"AI pick: {verdict['reason']} {details['summary']}"
+    best.details_json = json.dumps(details)
