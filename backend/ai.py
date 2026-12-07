@@ -1,108 +1,44 @@
+"""AI module: the routes, the constraint types, and turning request text into constraints with the LLM.
+
+Read top to bottom: the six routes, the constraint check, then parsing.
+The explanations (conflicts, what an option changes) use no LLM and live in ai_explain.py.
+
+The LLM is configured from the environment: AI_API_KEY, AI_BASE_URL (default OpenAI), AI_MODEL (default gpt-6-luna).
+"""
 import json
-from datetime import datetime
-from uuid import uuid4
+import os
+from datetime import datetime, time
+from uuid import UUID, uuid4
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from .schemas import *
+from .models import SchedulingConstraint
+from .schemas import APIError, ConflictRequest, ConstraintCreateRequest, ExplanationResponse, NaturalLanguageRequest, ParsedConstraintResponse, ScheduleGenerationResponse
 from .dependencies import get_db, require_member
-from .ai_constraints import ConstraintError, festival_zone, validate_constraint
-from .ai_parser import DEMO_NOTE, build_constraints, demo_parse, describe
-from .ai_llm import ProviderError, llm_configured, llm_parse
-from .ai_scheduling import get_scheduling_engine, load_scheduling_input
+from .scheduling_engine import festival_zone, generate_schedule_options, load_scheduling_data, parse_time, store_options
 from .ai_explain import explain_conflicts
-from .lineup import visible
 
 router = APIRouter(prefix="/api/v1", tags=["ai"], responses={501: {"model": APIError}})
 
-AI_NOTE = "[AI parser: please confirm before saving]"
 
-
-def load_group(db, group_id):
-    """Fetch the group row, or 404."""
-    group = db.execute("SELECT * FROM groups WHERE id=?", (str(group_id),)).fetchone()
-    if group is None:
-        raise HTTPException(404, "Group not found")
-    return group
-
-
-def load_festival(db, festival_id):
-    """Fetch the festival row the group belongs to."""
-    festival = db.execute("SELECT * FROM festivals WHERE id=?", (festival_id,)).fetchone()
-    if festival is None:
-        raise HTTPException(404, "Festival not found")
-    return festival
-
-
-def load_performances(db, festival_id, performance_ids, group_id=None):
-    """Fetch the given performances of this festival with artist and stage names, sorted by start.
-
-    Only published sets and those `group_id` added are found.
-    """
-    performances = []
-    for performance_id in performance_ids:
-        row = db.execute(
-            "SELECT p.id, a.name AS artist, s.name AS stage, p.start_time, p.end_time FROM performances p "
-            f"JOIN artists a ON a.id=p.artist_id JOIN stages s ON s.id=p.stage_id WHERE p.id=? AND p.festival_id=? AND {visible('p')}",
-            (str(performance_id), festival_id, group_id)).fetchone()
-        if row is None:
-            raise HTTPException(404, f"Performance {performance_id} is not part of this group's festival")
-        performance = dict(row)
-        performance["start"] = datetime.fromisoformat(row["start_time"])
-        performance["end"] = datetime.fromisoformat(row["end_time"])
-        performances.append(performance)
-    return sorted(performances, key=lambda performance: performance["start"])
-
-
-def check_owner(group, user, owner_id):
-    """Personal constraints belong to their user; group-wide ones (no user) belong to the group creator."""
-    if owner_id is None:
-        allowed = group["creator_id"] == user["id"]
-    else:
-        allowed = owner_id == user["id"]
-    if not allowed:
-        raise HTTPException(403, "You can only manage your own constraints (group-wide ones: group creator only)")
-
-
-def drafts_from_text(text):
-    """Parse with the LLM when AI_API_KEY is set, otherwise with the labeled demo parser."""
-    if not llm_configured():
-        return demo_parse(text), DEMO_NOTE
-    try:
-        drafts = llm_parse(text)
-    except ProviderError as error:
-        raise HTTPException(502, f"AI provider unavailable: {error}")
-    except ConstraintError as error:
-        raise HTTPException(422, str(error))
-    return drafts, AI_NOTE
-
+# ---------------------------------------------------------------- routes
 
 @router.post("/groups/{group_id}/ai/parse-request", response_model=ParsedConstraintResponse)
 def parse_request(group_id: UUID, body: NaturalLanguageRequest, user=Depends(require_member), db=Depends(get_db)):
-    group = load_group(db, group_id)
-    festival = load_festival(db, group["festival_id"])
-    drafts, note = drafts_from_text(body.text)
-    if not drafts:
+    # Parsing only returns constraints for the user to confirm; they are saved through POST /constraints.
+    constraints = parse_text(db, group_id, user["id"], body.text)
+    if not constraints:
         raise HTTPException(422, "No supported request found. Try e.g. 'must see Nova', 'avoid Kestrel', 'leave by 9 pm'.")
-    # Parsing only returns constraints for the user to confirm; nothing is saved here.
-    try:
-        constraints = build_constraints(db, festival, user["id"], body.text, drafts, group_id=group["id"])
-    except ConstraintError as error:
-        raise HTTPException(422, str(error))
-    summary = "; ".join(describe(draft) for draft in drafts)
-    return ParsedConstraintResponse(constraints=constraints, explanation=f"{note} Understood: {summary}.")
+    types = ", ".join(constraint.type for constraint in constraints)
+    return ParsedConstraintResponse(constraints=constraints, explanation=f"Understood: {types}. Check each one before saving.")
 
 
 @router.post("/groups/{group_id}/constraints", response_model=SchedulingConstraint)
 def create_constraint(group_id: UUID, body: ConstraintCreateRequest, user=Depends(require_member), db=Depends(get_db)):
-    group = load_group(db, group_id)
-    owner_id = str(body.user_id) if body.user_id is not None else None
-    check_owner(group, user, owner_id)
-    festival = load_festival(db, group["festival_id"])
-    try:
-        parameters_json = validate_constraint(db, festival, body.type, body.parameters_json, group_id=group["id"])
-    except ConstraintError as error:
-        raise HTTPException(422, str(error))
-    constraint = SchedulingConstraint(id=uuid4(), group_id=group_id, user_id=body.user_id, type=body.type, parameters_json=parameters_json)
-    db.execute("INSERT INTO scheduling_constraints VALUES (?,?,?,?,?)", (str(constraint.id), str(group_id), owner_id, constraint.type, parameters_json))
+    params = json.loads(body.parameters_json)
+    validate_constraint(body.type, params)
+    constraint = SchedulingConstraint(id=uuid4(), group_id=group_id, user_id=body.user_id, type=body.type, parameters_json=body.parameters_json)
+    row = constraint.model_dump(mode="json")
+    db.execute("INSERT INTO scheduling_constraints VALUES (:id, :group_id, :user_id, :type, :parameters_json)", row)
     return constraint
 
 
@@ -114,40 +50,148 @@ def list_constraints(group_id: UUID, user=Depends(require_member), db=Depends(ge
 
 @router.delete("/groups/{group_id}/constraints/{constraint_id}", response_model=None)
 def delete_constraint(group_id: UUID, constraint_id: UUID, user=Depends(require_member), db=Depends(get_db)):
-    group = load_group(db, group_id)
-    row = db.execute("SELECT user_id FROM scheduling_constraints WHERE id=? AND group_id=?", (str(constraint_id), str(group_id))).fetchone()
-    if row is None:
-        raise HTTPException(404, "Constraint not found in this group")
-    check_owner(group, user, row["user_id"])
-    db.execute("DELETE FROM scheduling_constraints WHERE id=?", (str(constraint_id),))
+    db.execute("DELETE FROM scheduling_constraints WHERE id=? AND group_id=?", (str(constraint_id), str(group_id)))
     return None
 
 
 @router.post("/groups/{group_id}/ai/suggest-schedules", response_model=ScheduleGenerationResponse)
-def suggest_schedules(group_id: UUID, body: NaturalLanguageRequest, user=Depends(require_member), db=Depends(get_db), engine=Depends(get_scheduling_engine)):
-    group = load_group(db, group_id)
-    festival = load_festival(db, group["festival_id"])
-    drafts, _ = drafts_from_text(body.text)
-    try:
-        text_constraints = build_constraints(db, festival, user["id"], body.text, drafts, group_id=group["id"])
-    except ConstraintError as error:
-        raise HTTPException(422, str(error))
-    data = load_scheduling_input(db, group)
-    # Constraints typed in this request count too, but they are not saved.
-    for constraint in text_constraints:
-        data["constraints"].append({"user_id": user["id"], "type": constraint.type, "parameters": json.loads(constraint.parameters_json)})
-    options = engine(data)
-    # Store the options so they can be applied through the scheduling endpoints.
-    for option in options:
-        row = option.model_dump(mode="json")
-        db.execute("INSERT INTO schedule_options VALUES (:id, :group_id, :schedule_id, :option_type, :score, :details_json)", row)
+def suggest_schedules(group_id: UUID, body: NaturalLanguageRequest, user=Depends(require_member), db=Depends(get_db)):
+    typed_constraints = parse_text(db, group_id, user["id"], body.text)
+    # The engine adds the typed constraints to the saved ones for this run; the typed ones are not saved.
+    options = generate_schedule_options(group_id, typed_constraints, db)
+    # Store the options so one can be applied with POST /schedule-options/{option_id}/apply.
+    store_options(db, options)
     return ScheduleGenerationResponse(options=options)
 
 
 @router.post("/groups/{group_id}/ai/explain-conflict", response_model=ExplanationResponse)
 def explain_conflict(group_id: UUID, body: ConflictRequest, user=Depends(require_member), db=Depends(get_db)):
-    group = load_group(db, group_id)
-    festival = load_festival(db, group["festival_id"])
-    performances = load_performances(db, group["festival_id"], body.performance_ids, group_id=group["id"])
-    explanation = explain_conflicts(db, group["id"], performances, festival_zone(festival))
+    performance_ids = [str(performance_id) for performance_id in body.performance_ids]
+    explanation = explain_conflicts(db, group_id, user["id"], performance_ids)
     return ExplanationResponse(explanation=explanation)
+
+
+# ---------------------------------------------------------------- constraint types
+
+# Each constraint type and the parameter keys it needs.
+REQUIRED_KEYS = {
+    "required_artist": ["artist_id"],
+    "excluded_artist": ["artist_id"],
+    "preferred_stage": ["stage_id"],
+    "break": ["start", "end", "duration_minutes"],
+    "time_window": [],
+    "togetherness": [],
+    "max_walking_time": [],
+    "meetup": ["location", "time"],
+}
+
+
+def validate_constraint(constraint_type, params):
+    """422 unless the type is known and `params` (a dict) has every key that type needs."""
+    required = REQUIRED_KEYS.get(constraint_type)
+    if required is None:
+        raise HTTPException(422, f"Unknown constraint type '{constraint_type}'")
+    for key in required:
+        if key not in params:
+            raise HTTPException(422, f"A {constraint_type} constraint needs '{key}'")
+
+
+# ---------------------------------------------------------------- request text -> constraints
+
+# Two steps. The LLM pulls the requests out of the text as drafts that still use names and clock times
+# ("Nova", "21:00"). ground() then swaps in ids and timestamps from the group's lineup, so ids and dates
+# always come from the database, never from the LLM.
+
+SYSTEM_PROMPT = """Extract festival scheduling requests from the user's text.
+Reply with JSON only: {"drafts": [...]}. Each draft has "type", one of:
+required_artist, excluded_artist (field "artist": name as written),
+preferred_stage ("stage"), break ("label", "duration_minutes", "start", "end"),
+time_window ("start" and/or "end"; "leave by 9 pm" is end "21:00"),
+togetherness (no fields), max_walking_time (optional "max_minutes"),
+meetup ("location", "time").
+All times are 24-hour "HH:MM". Only include requests the user actually made.
+If there are none, reply {"drafts": []}."""
+
+
+def ask_llm(text):
+    """Send the text to the chat API and return the drafts it found. 502 if the call fails or the answer is not that JSON."""
+    api_key = os.getenv("AI_API_KEY")
+    if not api_key:
+        raise HTTPException(502, "AI_API_KEY is not set on the server")
+    base_url = os.getenv("AI_BASE_URL", "https://api.openai.com/v1")
+    payload = {
+        "model": os.getenv("AI_MODEL", "gpt-6-luna"),
+        "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": text}],
+        "response_format": {"type": "json_object"},
+        # Pulling fields out of one sentence needs no reasoning; "none" keeps it fast and cheap.
+        "reasoning_effort": "none",
+        "max_completion_tokens": 800,
+    }
+    headers = {"Authorization": f"Bearer {api_key}"}
+    try:
+        response = httpx.post(f"{base_url}/chat/completions", json=payload, headers=headers, timeout=20)
+        response.raise_for_status()
+        content = response.json()["choices"][0]["message"]["content"]
+        return json.loads(content)["drafts"]
+    except (httpx.HTTPError, ValueError, KeyError) as error:
+        raise HTTPException(502, f"AI request failed: {error}")
+
+
+def load_lineup(db, group_id):
+    """What ground() needs from the database: name-to-id tables, and the day and zone clock times are read in."""
+    data = load_scheduling_data(db, group_id)
+    zone = festival_zone(data["timezone"])
+    artists = {}
+    stages = {}
+    for performance in data["performances"]:
+        artists[performance["artist_name"].lower()] = performance["artist_id"]
+        stages[performance["stage_name"].lower()] = performance["stage_id"]
+    # Clock times are read on the festival's first day with sets (performances come sorted by start).
+    first_start = parse_time(data["performances"][0]["start_time"])
+    day = first_start.astimezone(zone).date()
+    return {"artists": artists, "stages": stages, "day": day, "zone": zone}
+
+
+def lookup(names, name, kind):
+    """Find an id by name, ignoring case. 422 if the lineup has no such name."""
+    found = names.get(name.strip().lower())
+    if found is None:
+        raise HTTPException(422, f"Unknown {kind} '{name}' at this festival")
+    return found
+
+
+def timestamp(lineup, clock):
+    """Turn 'HH:MM' into an ISO timestamp on the lineup's day, in the festival's zone."""
+    hour, minute = clock.split(":")
+    moment = datetime.combine(lineup["day"], time(int(hour), int(minute)), tzinfo=lineup["zone"])
+    return moment.isoformat()
+
+
+def ground(draft, lineup):
+    """Build a constraint's parameters from a draft: names become ids, clock times become timestamps."""
+    params = {}
+    for key, value in draft.items():
+        # "type" is not a parameter, and the LLM may write null for a field it has no value for.
+        if key == "type" or value is None:
+            continue
+        if key == "artist":
+            params["artist_id"] = lookup(lineup["artists"], value, "artist")
+        elif key == "stage":
+            params["stage_id"] = lookup(lineup["stages"], value, "stage")
+        elif key in ("start", "end", "time"):
+            params[key] = timestamp(lineup, value)
+        else:
+            params[key] = value
+    return params
+
+
+def parse_text(db, group_id, user_id, text):
+    """Text to constraints owned by user_id, ready for POST /constraints. Nothing is saved here."""
+    drafts = ask_llm(text)
+    lineup = load_lineup(db, group_id)
+    constraints = []
+    for draft in drafts:
+        params = ground(draft, lineup)
+        validate_constraint(draft["type"], params)
+        constraints.append(ConstraintCreateRequest(user_id=user_id, type=draft["type"], parameters_json=json.dumps(params)))
+    return constraints
