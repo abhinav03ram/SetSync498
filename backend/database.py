@@ -33,6 +33,11 @@ def migrate(db):
         # Created here, not in schema.sql, because older files only get the column above.
         db.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_group_id ON {table}(group_id)")
 
+    item_columns = {row["name"] for row in db.execute("PRAGMA table_info(schedule_items)")}
+    for column in ("break_name", "break_location"):
+        if column not in item_columns:
+            db.execute(f"ALTER TABLE schedule_items ADD COLUMN {column} TEXT")
+
 @contextmanager
 def transaction(path=None):
     db = connect(path)

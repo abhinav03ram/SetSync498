@@ -157,7 +157,7 @@ def test_editing_a_set_keeps_its_own_slot_and_moves_saved_plans(client, db_path)
     performance = add_set(client, dj, tent, "18:00", "19:00").json()["id"]
     with transaction(db_path) as db:
         db.execute("INSERT INTO schedules VALUES (?,?,?,?,?,1)", (uid(900), GROUP, "Plan", uid(1), "2026-11-12T12:00:00+00:00"))
-        db.executemany("INSERT INTO schedule_items VALUES (?,?,?,?,?,?,?)", [
+        db.executemany("INSERT INTO schedule_items (id, schedule_id, performance_id, user_id, item_type, start_time, end_time) VALUES (?,?,?,?,?,?,?)", [
             (uid(901), uid(900), performance, None, "performance", "2026-11-12T18:00:00+00:00", "2026-11-12T19:00:00+00:00"),
             (uid(902), uid(900), performance, uid(2), "performance", "2026-11-12T18:00:00+00:00", "2026-11-12T18:20:00+00:00")])
     moved = client.patch(f"{GRP}/performances/{performance}", json={"start_time": "2026-11-12T18:30:00Z", "end_time": "2026-11-12T19:45:00Z"})

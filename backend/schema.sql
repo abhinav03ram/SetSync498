@@ -12,7 +12,21 @@ CREATE TABLE IF NOT EXISTS artist_preferences (id TEXT PRIMARY KEY, group_id TEX
 CREATE TABLE IF NOT EXISTS spotify_connections (user_id TEXT PRIMARY KEY REFERENCES users(id), token_data TEXT NOT NULL CHECK(json_valid(token_data)), updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, name TEXT NOT NULL, created_by TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 0 CHECK(is_active IN (0,1)));
 CREATE TABLE IF NOT EXISTS schedule_options (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, schedule_id TEXT REFERENCES schedules(id), option_type TEXT NOT NULL, score REAL NOT NULL, details_json TEXT NOT NULL CHECK(json_valid(details_json)));
-CREATE TABLE IF NOT EXISTS schedule_items (id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE, performance_id TEXT REFERENCES performances(id), user_id TEXT REFERENCES users(id), item_type TEXT NOT NULL CHECK(item_type IN ('performance','break','meetup')), start_time TEXT NOT NULL, end_time TEXT NOT NULL, CHECK(end_time > start_time));
+CREATE TABLE IF NOT EXISTS schedule_items (id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE, performance_id TEXT REFERENCES performances(id), user_id TEXT REFERENCES users(id), item_type TEXT NOT NULL CHECK(item_type IN ('performance','break','meetup')), start_time TEXT NOT NULL, end_time TEXT NOT NULL, break_name TEXT, break_location TEXT, CHECK(end_time > start_time));
+CREATE TABLE IF NOT EXISTS personal_schedule_snapshots (
+    schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (schedule_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS personal_schedule_revisions (
+    id TEXT PRIMARY KEY,
+    schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    saved_at TEXT NOT NULL,
+    changes_json TEXT NOT NULL CHECK(json_valid(changes_json))
+);
+CREATE INDEX IF NOT EXISTS idx_personal_revisions ON personal_schedule_revisions(schedule_id, user_id, saved_at DESC);
+
 CREATE TABLE IF NOT EXISTS scheduling_constraints (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, user_id TEXT REFERENCES users(id), type TEXT NOT NULL, parameters_json TEXT NOT NULL CHECK(json_valid(parameters_json)));
 CREATE TABLE IF NOT EXISTS meetups (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, location TEXT NOT NULL, meetup_time TEXT NOT NULL, created_by TEXT NOT NULL REFERENCES users(id), status TEXT NOT NULL CHECK(status IN ('planned','cancelled','completed')));
 CREATE TABLE IF NOT EXISTS meetup_responses (meetup_id TEXT NOT NULL REFERENCES meetups(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id), response TEXT NOT NULL CHECK(response IN ('yes','no','maybe')), PRIMARY KEY(meetup_id,user_id));

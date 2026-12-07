@@ -64,6 +64,28 @@ class ScheduleUpdateRequest(Model):
     is_active: bool | None = None
 class PersonalScheduleRequest(Model):
     items: list[ScheduleItem]
+    schedule_id: UUID | None = None
+    copied_item_ids: dict[UUID, UUID] = Field(default_factory=dict)
+
+class RevisionItem(Model):
+    item_type: str
+    performance_id: UUID | None
+    label: str
+    stage: str | None
+    location: str | None = None
+    start_time: AwareDatetime
+    end_time: AwareDatetime
+
+class RevisionChange(Model):
+    before: RevisionItem | None = None
+    after: RevisionItem | None = None
+
+class PersonalScheduleRevision(Model):
+    id: UUID
+    schedule_id: UUID
+    user_id: UUID
+    saved_at: AwareDatetime
+    changes: list[RevisionChange]
 class NaturalLanguageRequest(Model):
     text: str = Field(min_length=1, max_length=10000)
 class ConstraintCreateRequest(Model):

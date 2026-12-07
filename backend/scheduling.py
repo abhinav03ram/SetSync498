@@ -84,9 +84,13 @@ def to_schedule(row):
 
 
 def personal_items(db, schedule_id, user_id):
-    """Group-wide items plus the user's own; own items hide group items they overlap."""
+    """Read an authoritative snapshot, or preserve the legacy inheritance rules."""
     rows = [dict(r) for r in db.execute(
-        "SELECT * FROM schedule_items WHERE schedule_id=? AND (user_id IS NULL OR user_id=?)", (schedule_id, str(user_id)))]
+        """SELECT * FROM schedule_items WHERE schedule_id=? AND (user_id=? OR (
+               user_id IS NULL AND NOT EXISTS (
+                   SELECT 1 FROM personal_schedule_snapshots WHERE schedule_id=? AND user_id=?
+               )
+           ))""", (schedule_id, str(user_id), schedule_id, str(user_id)))]
     for row in rows:
         row["_start"], row["_end"] = parse_time(row["start_time"]), parse_time(row["end_time"])
     mine = [r for r in rows if r["user_id"] is not None]
@@ -184,6 +188,7 @@ def option_rows(db, group, details, members):
 
 @router.post("/groups/{group_id}/schedule-options/{option_id}/apply", response_model=Schedule)
 def apply_option(group_id: UUID, option_id: UUID, user=Depends(require_creator), db=Depends(get_db)):
+    db.execute("BEGIN IMMEDIATE")
     group = load_group(db, group_id)
     option = db.execute("SELECT * FROM schedule_options WHERE id=? AND group_id=?", (str(option_id), str(group_id))).fetchone()
     if option is None:
@@ -205,7 +210,14 @@ def apply_option(group_id: UUID, option_id: UUID, user=Depends(require_creator),
                    (schedule_id, group["id"], f"{name} plan", str(user["id"]), now()))
     else:
         schedule_id = target["id"]
-        db.execute("DELETE FROM schedule_items WHERE schedule_id=?", (schedule_id,))
+        customized = {row["user_id"] for row in db.execute(
+            "SELECT user_id FROM personal_schedule_snapshots WHERE schedule_id=?", (schedule_id,)
+        )}
+        db.execute("""DELETE FROM schedule_items WHERE schedule_id=? AND (
+            user_id IS NULL OR user_id NOT IN (
+                SELECT user_id FROM personal_schedule_snapshots WHERE schedule_id=?
+            ))""", (schedule_id, schedule_id))
+        rows = [row for row in rows if row[1] not in customized]
     db.executemany(
         "INSERT INTO schedule_items (id, schedule_id, performance_id, user_id, item_type, start_time, end_time) VALUES (?,?,?,?,?,?,?)",
         [(str(uuid4()), schedule_id, *row) for row in rows])
@@ -222,14 +234,72 @@ def get_personal_schedule(group_id: UUID, user=Depends(require_member), db=Depen
     return [] if schedule is None else personal_items(db, schedule["id"], user["id"])
 
 
+@router.get("/groups/{group_id}/personal-schedule/history", response_model=list[PersonalScheduleRevision])
+def personal_schedule_history(group_id: UUID, user=Depends(require_member), db=Depends(get_db)):
+    return [
+        PersonalScheduleRevision(
+            id=row["id"], schedule_id=row["schedule_id"], user_id=row["user_id"],
+            saved_at=row["saved_at"], changes=json.loads(row["changes_json"]),
+        )
+        for row in db.execute(
+            """SELECT r.* FROM personal_schedule_revisions r
+               JOIN schedules s ON s.id=r.schedule_id
+               WHERE s.group_id=? AND r.user_id=?
+               ORDER BY r.saved_at DESC, r.rowid DESC""",
+            (str(group_id), str(user["id"])),
+        )
+    ]
+
+
+def revision_item(db, item):
+    metadata = db.execute(
+        """SELECT a.name AS label, s.name AS stage FROM performances p
+           JOIN artists a ON a.id=p.artist_id JOIN stages s ON s.id=p.stage_id WHERE p.id=?""",
+        (str(item.performance_id),),
+    ).fetchone() if item.performance_id else None
+    return RevisionItem(
+        item_type=item.item_type, performance_id=item.performance_id,
+        label=metadata["label"] if metadata else item.break_name or item.item_type.capitalize(),
+        stage=metadata["stage"] if metadata else None, location=item.break_location,
+        start_time=item.start_time, end_time=item.end_time,
+    )
+
+
+def revision_changes(db, previous, current, copied_ids):
+    def key(item):
+        return (item.item_type, item.performance_id, parse_time(item.start_time), parse_time(item.end_time),
+                item.break_name, item.break_location)
+
+    remaining = {item.id: item for item in current}
+    removed = []
+    # Match by content first so a regenerated ID or reordered submission is a no-op.
+    for old in previous:
+        match = next((item for item in remaining.values() if key(item) == key(old)), None)
+        if match is None:
+            removed.append(old)
+        else:
+            del remaining[match.id]
+
+    changes = []
+    for old in removed:
+        new = remaining.pop(copied_ids.get(old.id, old.id), None)
+        changes.append(RevisionChange(before=revision_item(db, old), after=revision_item(db, new) if new else None))
+    changes.extend(RevisionChange(after=revision_item(db, new)) for new in remaining.values())
+    return changes
+
+
 @router.patch("/groups/{group_id}/personal-schedule", response_model=list[ScheduleItem])
 def replace_personal_schedule(group_id: UUID, body: PersonalScheduleRequest, user=Depends(require_member), db=Depends(get_db)):
-    """Atomically replace the caller's own items in the active schedule."""
+    """Atomically replace the caller's effective schedule and record its changes."""
+    db.execute("BEGIN IMMEDIATE")
     group = load_group(db, group_id)
     schedule = active_schedule(db, group_id)
     if schedule is None:
         raise HTTPException(404, "This group has no active schedule yet")
+    if body.schedule_id is not None and str(body.schedule_id) != schedule["id"]:
+        raise HTTPException(422, "The active schedule changed. Reopen your plan and try again.")
     me = str(user["id"])
+    previous = personal_items(db, schedule["id"], me)
     zone = festival_zone(db.execute("SELECT timezone FROM festivals WHERE id=?", (group["festival_id"],)).fetchone()["timezone"])
     seen, rows, checks = set(), [], []
     for item in body.items:
@@ -249,7 +319,13 @@ def replace_personal_schedule(group_id: UUID, body: PersonalScheduleRequest, use
         existing = db.execute("SELECT schedule_id, user_id FROM schedule_items WHERE id=?", (item_id,)).fetchone()
         if existing is not None and (existing["schedule_id"] != schedule["id"] or existing["user_id"] != me):
             raise HTTPException(422, f"Item id {item_id} belongs to the group plan or another member; use a new id")
-        label = f"{item.item_type} {clock(start, zone)}-{clock(end, zone)}"
+        break_name = (item.break_name or "").strip() or None
+        break_location = (item.break_location or "").strip() or None
+        if (break_name or break_location) and item.item_type != "break":
+            raise HTTPException(422, "Only breaks can have a break name or location")
+        if len(break_name or "") > 120 or len(break_location or "") > 240:
+            raise HTTPException(422, "Use up to 120 characters for the break name and 240 for the location")
+        label = f"{break_name or item.item_type} {clock(start, zone)}-{clock(end, zone)}"
         if item.item_type == "performance":
             if item.performance_id is None:
                 raise HTTPException(422, f"Performance item {item_id} needs a performance_id")
@@ -263,14 +339,43 @@ def replace_personal_schedule(group_id: UUID, body: PersonalScheduleRequest, use
             label = f"{performance['name']} {clock(start, zone)}-{clock(end, zone)}"
         elif item.performance_id is not None:
             raise HTTPException(422, "Only performance items can reference a performance")
-        rows.append((item_id, schedule["id"], str(item.performance_id) if item.performance_id else None, me, item.item_type, iso(start), iso(end)))
+        rows.append((item_id, schedule["id"], str(item.performance_id) if item.performance_id else None, me, item.item_type, iso(start), iso(end), break_name, break_location))
         checks.append({"id": item_id, "label": label, "start_time": start, "end_time": end})
     conflicts = detect_conflicts(checks, walking_minutes=0)
     if conflicts:
         raise HTTPException(422, "Schedule conflict: " + "; ".join(c["message"] for c in conflicts))
+    copied = body.copied_item_ids
+    inherited_ids = {item.id for item in previous if item.user_id is None}
+    if (not all(str(item_id) in seen for item_id in copied.values())
+            or len(set(copied.values())) != len(copied)):
+        raise HTTPException(422, "Invalid copied schedule item IDs")
+    copies = {old: new for old, new in copied.items() if old in inherited_ids}
+    submitted = {item.id: item for item in body.items}
+    for old in previous:
+        replacement = submitted.get(copies.get(old.id, old.id))
+        if replacement is None or (old.item_type, old.performance_id) == (replacement.item_type, replacement.performance_id):
+            continue
+        if "performance" in (old.item_type, replacement.item_type) and not (
+            parse_time(old.start_time) < parse_time(replacement.end_time)
+            and parse_time(replacement.start_time) < parse_time(old.end_time)
+        ):
+            raise HTTPException(422, "A replacement involving a performance must overlap the original event.")
+    db.execute("INSERT OR IGNORE INTO personal_schedule_snapshots VALUES (?,?)", (schedule["id"], me))
     db.execute("DELETE FROM schedule_items WHERE schedule_id=? AND user_id=?", (schedule["id"], me))
-    db.executemany("INSERT INTO schedule_items (id, schedule_id, performance_id, user_id, item_type, start_time, end_time) VALUES (?,?,?,?,?,?,?)", rows)
-    return personal_items(db, schedule["id"], me)
+    db.executemany(
+        """INSERT INTO schedule_items
+           (id, schedule_id, performance_id, user_id, item_type, start_time, end_time, break_name, break_location)
+           VALUES (?,?,?,?,?,?,?,?,?)""", rows,
+    )
+    current = personal_items(db, schedule["id"], me)
+    changes = revision_changes(db, previous, current, copies)
+    if changes:
+        db.execute(
+            "INSERT INTO personal_schedule_revisions VALUES (?,?,?,?,?)",
+            (str(uuid4()), schedule["id"], me, now(),
+             json.dumps([change.model_dump(mode="json") for change in changes])),
+        )
+    return current
 
 
 # ---------------------------------------------------------------- meetups

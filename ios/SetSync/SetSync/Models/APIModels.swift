@@ -100,7 +100,7 @@ struct ScheduleOption: Codable, Identifiable, Sendable {
     let detailsJson: String
 }
 
-struct ScheduleItem: Codable, Identifiable, Sendable {
+struct ScheduleItem: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let scheduleId: String
     let performanceId: String?
@@ -108,6 +108,8 @@ struct ScheduleItem: Codable, Identifiable, Sendable {
     let itemType: String
     let startTime: String
     let endTime: String
+    var breakName: String? = nil
+    var breakLocation: String? = nil
 }
 
 struct SchedulingConstraint: Codable, Identifiable, Sendable {
@@ -240,6 +242,29 @@ struct ArtistCreateRequest: Codable, Sendable {
 
 struct PersonalScheduleRequest: Codable, Sendable {
     let items: [ScheduleItem]
+    var scheduleId: String? = nil
+    var copiedItemIds: [String: String]? = nil
+}
+
+struct PersonalScheduleRevision: Decodable, Identifiable, Sendable {
+    let id: String
+    let scheduleId: String
+    let userId: String
+    let savedAt: String
+    let changes: [ScheduleRevisionChange]
+}
+
+struct ScheduleRevisionChange: Decodable, Sendable {
+    let before: ScheduleRevisionItem?
+    let after: ScheduleRevisionItem?
+}
+
+struct ScheduleRevisionItem: Decodable, Sendable {
+    let label: String
+    let stage: String?
+    let location: String?
+    let startTime: String
+    let endTime: String
 }
 
 struct RegistrationRequest: Codable, Sendable {

@@ -16,7 +16,7 @@ actor MockRepository: SetSyncRepository {
                 return ["id": DemoFixture.id(200+offset), "schedule_id": DemoFixture.scheduleID, "performance_id": performance["id"]!, "user_id": DemoFixture.userID, "item_type": "performance", "start_time": performance["start_time"]!, "end_time": performance["end_time"]!]
             }
             if scenario == .overlap { items.append(DemoFixture.item(210, DemoFixture.scheduleID, performance: nil, start: "18:00", end: "18:30")) }
-            tables["personal-" + DemoFixture.groupID] = items
+            tables["personal-" + DemoFixture.scheduleID] = items
         }
     }
     func execute<T: Decodable & Sendable>(_ request: APIRequest) async throws -> T {
@@ -42,6 +42,43 @@ actor MockRepository: SetSyncRepository {
         }
         return nil
     }
+
+    private func revisionChanges(from previous: [[String: Any]], to current: [[String: Any]], copies: [String: String]) -> [[String: Any]] {
+        func date(_ item: [String: Any], _ field: String) -> Date? {
+            FestivalClock.date(item[field] as? String ?? "")
+        }
+        func snapshot(_ item: [String: Any]) -> [String: Any] {
+            let performance = tables["performances"]?.first { $0["id"] as? String == item["performance_id"] as? String }
+            return ["label": performance?["artist_name"] ?? item["break_name"] ?? (item["item_type"] as? String ?? "Event").capitalized,
+                    "stage": performance?["stage_name"] ?? NSNull(), "location": item["break_location"] ?? NSNull(),
+                    "start_time": item["start_time"] ?? "", "end_time": item["end_time"] ?? ""]
+        }
+        var remaining = current
+        var removed: [[String: Any]] = []
+        for old in previous {
+            if let index = remaining.firstIndex(where: {
+                $0["item_type"] as? String == old["item_type"] as? String &&
+                $0["performance_id"] as? String == old["performance_id"] as? String &&
+                $0["break_name"] as? String == old["break_name"] as? String &&
+                $0["break_location"] as? String == old["break_location"] as? String &&
+                date($0, "start_time") == date(old, "start_time") && date($0, "end_time") == date(old, "end_time")
+            }) {
+                remaining.remove(at: index)
+            } else {
+                removed.append(old)
+            }
+        }
+        var changes: [[String: Any]] = removed.map { old in
+            let oldID = old["id"] as? String ?? ""
+            guard let index = remaining.firstIndex(where: { $0["id"] as? String == (copies[oldID] ?? oldID) }) else {
+                return ["before": snapshot(old)]
+            }
+            return ["before": snapshot(old), "after": snapshot(remaining.remove(at: index))]
+        }
+        changes.append(contentsOf: remaining.map { ["after": snapshot($0)] })
+        return changes
+    }
+
     private func route(_ r: APIRequest) throws -> Any {
         let parts = r.path.split(separator: "/").map(String.init)
         let body: [String: Any]
@@ -232,16 +269,62 @@ actor MockRepository: SetSyncRepository {
             }
             return rows("schedules", "group_id", group)
         case "personal-schedule":
-            let key = "personal-" + group
-            if r.method == "PATCH" { tables[key] = body["items"] as? [[String: Any]] ?? [] }
-            return tables[key, default: rows("schedules", "group_id", group).first(where: { $0["is_active"] as? Bool == true })?["items"] as? [[String: Any]] ?? []]
+            let historyKey = "history-" + group
+            if parts.last == "history" { return tables[historyKey, default: []] }
+            let active = rows("schedules", "group_id", group).first { $0["is_active"] as? Bool == true }
+            guard let scheduleID = active?["id"] as? String else {
+                if r.method == "PATCH" { throw fail("Create or apply an active group plan first.") }
+                return [[String: Any]]()
+            }
+            let key = "personal-" + scheduleID
+            let inherited = (active?["items"] as? [[String: Any]] ?? []).filter {
+                $0["user_id"] as? String == nil || $0["user_id"] as? String == DemoFixture.userID
+            }
+            let previous = tables[key] ?? inherited
+            guard r.method == "PATCH" else { return previous }
+            let proposed = body["items"] as? [[String: Any]] ?? []
+            guard (body["schedule_id"] as? String ?? scheduleID) == scheduleID,
+                  proposed.allSatisfy({ $0["schedule_id"] as? String == scheduleID }) else {
+                throw fail("The active schedule changed. Reopen your plan and try again.")
+            }
+            let sorted = proposed.sorted { FestivalClock.before($0["start_time"] as? String ?? "", $1["start_time"] as? String ?? "") }
+            var lastEnd: Date?
+            for item in sorted {
+                guard let start = FestivalClock.date(item["start_time"] as? String ?? ""),
+                      let end = FestivalClock.date(item["end_time"] as? String ?? ""), start < end else {
+                    throw fail("Every event must end after it starts.")
+                }
+                if let lastEnd, start < lastEnd { throw fail("Events overlap in your plan.") }
+                lastEnd = end
+            }
+            let changes = revisionChanges(from: previous, to: sorted, copies: body["copied_item_ids"] as? [String: String] ?? [:])
+            if !changes.isEmpty {
+                tables[historyKey, default: []].insert(["id": id, "schedule_id": scheduleID, "user_id": DemoFixture.userID,
+                                                        "saved_at": now, "changes": changes], at: 0)
+            }
+            tables[key] = sorted
+            return sorted
         case "schedule-options":
             if parts.last == "apply", parts.count == 5 {
                 let option = try one("options", "id", parts[3])
                 let details = try JSONSerialization.jsonObject(with: Data((option["details_json"] as! String).utf8)) as! [String: Any]
-                let schedule: [String: Any] = ["id": id, "group_id": group, "name": option["option_type"]!, "created_by": DemoFixture.userID, "created_at": now, "is_active": true, "items": details["items"] ?? []]
+                let scheduleID = option["schedule_id"] as? String ?? id
+                let items = (details["items"] as? [[String: Any]] ?? []).map { item in
+                    var item = item
+                    item["schedule_id"] = scheduleID
+                    return item
+                }
+                let schedule: [String: Any] = ["id": scheduleID, "group_id": group, "name": option["option_type"]!, "created_by": DemoFixture.userID, "created_at": now, "is_active": true, "items": items]
                 for i in tables["schedules", default: []].indices { if tables["schedules"]![i]["group_id"] as? String == group { tables["schedules"]![i]["is_active"] = false } }
-                tables["schedules", default: []].append(schedule); tables["personal-" + group] = details["items"] as? [[String: Any]]; return schedule
+                if let index = tables["schedules"]?.firstIndex(where: { $0["id"] as? String == scheduleID }) {
+                    tables["schedules"]![index] = schedule
+                } else {
+                    tables["schedules", default: []].append(schedule)
+                }
+                if let index = tables["options"]?.firstIndex(where: { $0["id"] as? String == parts[3] }) {
+                    tables["options"]![index]["schedule_id"] = scheduleID
+                }
+                return schedule
             }
             if parts.last == "generate" {
                 let options = try DemoFixture.options(group: group)

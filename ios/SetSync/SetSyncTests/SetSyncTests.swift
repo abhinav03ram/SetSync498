@@ -97,7 +97,7 @@ final class SetSyncTests: XCTestCase {
         try await store.respond(meetup, response: "no")
         XCTAssertEqual(store.meetupReplies[meetup.id], "no")
         try await store.removeMember(DemoFixture.id(4))
-        try await store.invite([DemoFixture.id(4)])
+        try await store.invite(emails: ["daniel@example.com"])
         XCTAssertEqual(store.sentInvitations.first?.status, "pending")
         XCTAssertFalse(store.members.contains { $0.userId == DemoFixture.id(4) })
     }
@@ -186,5 +186,223 @@ extension SetSyncTests {
         let date = calendar.date(from: DateComponents(year: 2026, month: 11, day: 12, hour: hour))!
         let formatter = DateFormatter(); formatter.timeZone = calendar.timeZone; formatter.dateStyle = .none; formatter.timeStyle = .short
         return formatter.string(from: date)
+    }
+}
+
+extension SetSyncTests {
+    @MainActor func testReviewAndSaveScheduleEditsInDemo() async throws {
+        let repository = MockRepository()
+        let store = AppStore(repository: repository)
+        await store.start()
+        let original = store.personalItems
+        let shared = store.groupItems
+        let nova = try XCTUnwrap(original.first { $0.performanceId == DemoFixture.id(40) })
+        let originalBreak = try XCTUnwrap(original.first { $0.itemType == "break" })
+        let echo = try XCTUnwrap(store.performances.first { $0.id == DemoFixture.id(41) })
+        let harbor = try XCTUnwrap(store.performances.first { $0.id == DemoFixture.id(46) })
+        let overnight = ScheduleItem(id: UUID().uuidString, scheduleId: nova.scheduleId, performanceId: nil,
+                                     userId: store.user?.id, itemType: "break",
+                                     startTime: DemoFixture.timestamp("23:55"), endTime: DemoFixture.timestamp("00:20", day: "15"))
+        let editedBreak = originalBreak.replacing(with: ScheduleItem(
+            id: overnight.id, scheduleId: nova.scheduleId, performanceId: nil, userId: store.user?.id,
+            itemType: "break", startTime: originalBreak.startTime, endTime: DemoFixture.timestamp("18:40")
+        ))
+        let draft = [overnight, editedBreak, nova.replacing(with: store.item(for: echo))]
+        let review = PersonalPlanReview(original: original, proposed: draft, performances: store.performances, walkingMinutes: 15)
+        XCTAssertTrue(review.canSave)
+        XCTAssertEqual(review.removed.count, 3)
+        XCTAssertEqual(review.added.map(\.itemType), ["performance", "break", "break"])
+
+        // Preview and cancellation leave the repository untouched.
+        try await store.loadSelection()
+        XCTAssertEqual(store.personalItems, original)
+        let historyBeforeSave = try await store.personalHistory()
+        XCTAssertTrue(historyBeforeSave.isEmpty)
+
+        try await store.savePersonal(draft)
+        try await store.loadSelection()
+        XCTAssertEqual(store.personalItems.map(\.itemType), ["performance", "break", "break"])
+        XCTAssertEqual(store.personalItems.last?.endTime, overnight.endTime)
+        XCTAssertEqual(store.groupItems, shared)
+
+        let firstHistory = try await store.personalHistory()
+        let revision = try XCTUnwrap(firstHistory.first)
+        XCTAssertNotNil(FestivalClock.date(revision.savedAt))
+        XCTAssertEqual(revision.changes.compactMap { $0.after?.label }, ["Echo", "Break", "Break"])
+        XCTAssertEqual(revision.changes.first?.before?.label, "Nova")
+        XCTAssertEqual(revision.changes.first?.after?.stage, "Grove Stage")
+
+        let savedEcho = try XCTUnwrap(store.personalItems.first)
+        let sameSlotBreak = ScheduleItem(id: savedEcho.id, scheduleId: savedEcho.scheduleId, performanceId: nil,
+                                         userId: savedEcho.userId, itemType: "break", startTime: savedEcho.startTime,
+                                         endTime: savedEcho.endTime)
+        let crossType = [sameSlotBreak, store.item(for: harbor)]
+        try await store.savePersonal(crossType)
+        let savedBreak = try XCTUnwrap(store.personalItems.first)
+        try await store.savePersonal([savedBreak.replacing(with: store.item(for: echo))])
+        let finalHistory = try await store.personalHistory()
+        XCTAssertEqual(finalHistory.count, 3)
+        XCTAssertEqual(finalHistory[1].changes.first?.after?.label, "Break")
+        XCTAssertEqual(finalHistory[0].changes.first?.after?.label, "Echo")
+        try await store.savePersonal([])
+        try await store.loadSelection()
+        XCTAssertTrue(store.personalItems.isEmpty)
+    }
+
+    @MainActor func testBreakValidationAndMidnightConflictsBlockConfirmation() throws {
+        let store = AppStore(repository: MockRepository())
+        store.festivals = [Festival(id: "mi", name: "Michigan", location: nil, startDate: nil, endDate: nil, timezone: "America/Detroit")]
+        store.browsingFestivalID = "mi"
+        let start = try XCTUnwrap(FestivalClock.date(DemoFixture.timestamp("23:55")))
+        XCTAssertNil(PlanBreakTime(start: start, minutes: 0).end)
+        XCTAssertNil(PlanBreakTime(start: start, minutes: -1).end)
+        XCTAssertNil(PlanBreakTime(start: start, minutes: 1441).end)
+        let end = try XCTUnwrap(PlanBreakTime(start: start, minutes: 20).end)
+        XCTAssertEqual(FestivalClock.dayKey(FestivalClock.iso(end)), "2026-11-15")
+        XCTAssertEqual(FestivalClock.localDay("2026-11-15"), FestivalClock.date(DemoFixture.timestamp("00:00", day: "15")))
+        let rest = ScheduleItem(id: "break", scheduleId: "s", performanceId: nil, userId: nil, itemType: "break",
+                                startTime: FestivalClock.iso(start), endTime: FestivalClock.iso(end))
+        let set = ScheduleItem(id: "set", scheduleId: "s", performanceId: "p", userId: nil, itemType: "performance",
+                               startTime: DemoFixture.timestamp("23:50"), endTime: DemoFixture.timestamp("00:05", day: "15"))
+        let review = PersonalPlanReview(original: [set], proposed: [rest, set], performances: [], walkingMinutes: 15)
+        XCTAssertFalse(review.canSave)
+        XCTAssertFalse(review.canSave(allowWalkingConflicts: true))
+        XCTAssertEqual(review.issues.first?.first.id, set.id)
+        XCTAssertTrue(review.issues.first?.overlap == true)
+        XCTAssertFalse(PersonalPlanReview(original: [set], proposed: [set], performances: [], walkingMinutes: 0).canSave)
+    }
+}
+
+extension SetSyncTests {
+    @MainActor func testReplacementOverlapAndIndependentAdditions() async throws {
+        let store = AppStore(repository: MockRepository())
+        await store.start()
+        let nova = try XCTUnwrap(store.personalItems.first { $0.performanceId == DemoFixture.id(40) })
+        let later = try XCTUnwrap(store.performances.first { $0.id == DemoFixture.id(44) })
+        XCTAssertFalse(nova.canReplace(withType: "performance", start: later.startTime, end: later.endTime))
+        XCTAssertFalse(nova.canReplace(withType: "break", start: nova.endTime, end: later.endTime))
+        XCTAssertTrue(nova.canReplace(withType: "break", start: nova.startTime, end: nova.endTime))
+        do {
+            try await store.savePersonal([nova.replacing(with: store.item(for: later))])
+            XCTFail("A set in a later slot must be added as a separate item")
+        } catch let error as APIError {
+            XCTAssertTrue(error.message.contains("overlap"))
+        }
+        try await store.savePersonal([store.item(for: later)])
+        XCTAssertEqual(store.personalItems.first?.performanceId, later.id)
+    }
+
+    @MainActor func testShortBreakDoesNotSuppressWalkingWarning() async throws {
+        let store = AppStore(repository: MockRepository())
+        await store.start()
+        let lumen = try XCTUnwrap(store.performances.first { $0.id == DemoFixture.id(42) })
+        let vale = try XCTUnwrap(store.performances.first { $0.id == DemoFixture.id(43) })
+        let first = store.item(for: lumen)
+        let last = store.item(for: vale)
+        let rest = ScheduleItem(id: "break", scheduleId: first.scheduleId, performanceId: nil, userId: nil,
+                                itemType: "break", startTime: first.endTime, endTime: last.startTime)
+        let issues = AppStore.issues(items: [first, rest, last], performances: store.performances, walkMinutes: 15)
+        XCTAssertEqual(issues.count, 1)
+        XCTAssertEqual(issues.first?.overlap, false)
+        XCTAssertEqual(issues.first?.availableMinutes, 5)
+    }
+}
+
+extension SetSyncTests {
+    @MainActor func testWalkingResolverSuggestsSameStageSwapAndAllowsOneFixAtATime() throws {
+        func set(_ id: String, _ stage: String, _ start: String, _ end: String) -> Performance {
+            Performance(id: id, festivalId: "festival", artistId: id, stageId: stage,
+                        startTime: DemoFixture.timestamp(start), endTime: DemoFixture.timestamp(end))
+        }
+        let first = set("first", "a", "09:00", "10:00")
+        let second = set("second", "b", "10:00", "11:00")
+        let third = set("third", "a", "13:00", "14:00")
+        let fourth = set("fourth", "b", "14:00", "15:00")
+        let sameStage = set("swap", "b", "09:00", "10:00")
+        let overlapping = set("overlap", "b", "09:30", "10:30")
+        let original = [first, second, third, fourth].map {
+            ScheduleItem(id: $0.id, scheduleId: "plan", performanceId: $0.id, userId: nil,
+                         itemType: "performance", startTime: $0.startTime, endTime: $0.endTime)
+        }
+        let performances = [first, second, third, fourth, sameStage, overlapping]
+        let issues = AppStore.issues(items: original, performances: performances, walkMinutes: 15)
+        XCTAssertEqual(issues.count, 2)
+        let issue = try XCTUnwrap(issues.first)
+        let options = WalkingReplacement.options(for: issue, items: original, performances: performances, walkingMinutes: 15)
+        XCTAssertEqual(options.map(\.performance.id), ["swap"])
+        let proposed = try XCTUnwrap(options.first?.proposed)
+        let review = PersonalPlanReview(original: original, proposed: proposed, performances: performances, walkingMinutes: 15)
+        XCTAssertTrue(review.canSave)
+        XCTAssertEqual(review.issues.map(\.first.id), ["third"])
+
+        let reverse = PersonalPlanReview(original: proposed, proposed: original, performances: performances, walkingMinutes: 15)
+        XCTAssertFalse(reverse.canSave)
+        XCTAssertTrue(reverse.canSave(allowWalkingConflicts: true))
+        XCTAssertEqual(reverse.blockingIssues.map(\.first.id), ["first"])
+    }
+}
+
+extension SetSyncTests {
+    @MainActor func testBreakAdjustsAndPersistsPartialAttendance() async throws {
+        let store = AppStore(repository: MockRepository())
+        await store.start()
+        let original = store.personalItems
+        let group = store.groupItems
+        let set = try XCTUnwrap(original.first { $0.performanceId == DemoFixture.id(40) })
+        let published = try XCTUnwrap(store.performance(set))
+        func rest(_ start: String, _ end: String) -> ScheduleItem {
+            ScheduleItem(id: UUID().uuidString, scheduleId: set.scheduleId, performanceId: nil,
+                         userId: store.user?.id, itemType: "break", startTime: DemoFixture.timestamp(start),
+                         endTime: DemoFixture.timestamp(end))
+        }
+        let breakInMiddle = rest("17:15", "17:30")
+        let adjusted = accommodateBreaks(in: original + [breakInMiddle], comparedTo: original)
+        let segments = adjusted.filter { $0.performanceId == published.id }
+        XCTAssertEqual(segments.map(\.startTime), [published.startTime, breakInMiddle.endTime])
+        XCTAssertEqual(segments.map(\.endTime), [breakInMiddle.startTime, published.endTime])
+        XCTAssertEqual(segments.compactMap { $0.attendanceNote(for: published) }, ["Leave early", "Arrive late"])
+        XCTAssertEqual(Set(segments.map(\.id)).count, 2)
+
+        let skip = accommodateBreaks(in: [set, rest("17:00", "17:45")], comparedTo: [set])
+        XCTAssertEqual(skip.map(\.itemType), ["break"])
+        let late = accommodateBreaks(in: [set, rest("16:50", "17:10")], comparedTo: [set])
+        XCTAssertEqual(late.last?.attendanceNote(for: published), "Arrive late")
+        let early = accommodateBreaks(in: [set, rest("17:30", "17:50")], comparedTo: [set])
+        XCTAssertEqual(early.first?.attendanceNote(for: published), "Leave early")
+
+        let review = PersonalPlanReview(original: original, proposed: adjusted, performances: store.performances, walkingMinutes: 15)
+        XCTAssertTrue(review.canSave)
+        try await store.savePersonal(adjusted)
+        try await store.loadSelection()
+        XCTAssertEqual(store.personalItems.filter { $0.performanceId == published.id }.map(\.endTime), segments.map(\.endTime))
+        XCTAssertEqual(store.performance(set)?.endTime, published.endTime)
+        XCTAssertEqual(store.groupItems, group)
+        let history = try await store.personalHistory()
+        XCTAssertEqual(history.first?.changes.first?.after?.endTime, breakInMiddle.startTime)
+    }
+}
+
+extension SetSyncTests {
+    @MainActor func testBreakNameAndLocationSurviveEditsInDemo() async throws {
+        let store = AppStore(repository: MockRepository())
+        await store.start()
+        let original = store.personalItems
+        let rest = try XCTUnwrap(original.first { $0.itemType == "break" })
+        let named = ScheduleItem(id: rest.id, scheduleId: rest.scheduleId, performanceId: nil,
+                                 userId: rest.userId, itemType: "break", startTime: rest.startTime,
+                                 endTime: rest.endTime, breakName: "Bathroom break", breakLocation: "East bathrooms")
+        let draft = original.map { $0.id == rest.id ? $0.replacing(with: named) : $0 }
+        XCTAssertTrue(PersonalPlanReview(original: original, proposed: draft,
+                                         performances: store.performances, walkingMinutes: 15).canSave)
+        try await store.savePersonal(draft)
+        try await store.loadSelection()
+        let saved = try XCTUnwrap(store.personalItems.first { $0.itemType == "break" })
+        XCTAssertEqual(store.title(saved), "Bathroom break")
+        XCTAssertEqual(store.subtitle(saved), "East bathrooms")
+        let history = try await store.personalHistory()
+        XCTAssertEqual(history.first?.changes.first?.before?.label, "Break")
+        XCTAssertEqual(history.first?.changes.first?.after?.label, "Bathroom break")
+        XCTAssertEqual(history.first?.changes.first?.after?.location, "East bathrooms")
+        XCTAssertNil(history.first?.changes.first?.after?.stage)
     }
 }

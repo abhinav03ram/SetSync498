@@ -115,6 +115,8 @@ class ScheduleItem(Model):
     item_type: str
     start_time: AwareDatetime
     end_time: AwareDatetime
+    break_name: str | None = None
+    break_location: str | None = None
 
 class SchedulingConstraint(Model):
     id: UUID

@@ -9,6 +9,7 @@ struct PlanView: View {
     @State private var manual = false
     @State private var planName = "My festival plan"
     @State private var fixing = false
+    @State private var history = false
     @AppStorage("walkingMinutes") private var walkingMinutes = 15
     private var issues: [TimingIssue] { AppStore.issues(items: store.personalItems, performances: store.performances, walkMinutes: walkingMinutes) }
     private var upcoming: ScheduleItem? {
@@ -42,7 +43,7 @@ struct PlanView: View {
                     if store.scope == .mine && !issues.isEmpty {
                         Card {
                             Label("\(issues.count) timing \(issues.count == 1 ? "problem" : "problems")", systemImage: "exclamationmark.triangle").font(.headline)
-                            Text(issues.first!.overlap ? "Two full sets overlap in your plan." : "Allow more walking time between stages.").foregroundStyle(.secondary)
+                            Text(issues.first!.overlap ? "Events overlap in your plan." : "Allow more walking time between stages.").foregroundStyle(.secondary)
                             Button("Review fixes") { fixing = true }.disabled(store.offline)
                         }
                     }
@@ -88,15 +89,19 @@ struct PlanView: View {
             .sheet(item: $editEntry) { entry in PersonalPlanEditor(selectedItem: entry.item, adding: entry.isAdd) }
             .sheet(isPresented: $meetup) { MeetupForm() }
             .sheet(item: $selectedProposal) { MeetupProposalView(proposalID: $0.id) }
+            .sheet(isPresented: $history) { PersonalPlanHistoryView() }
             .sheet(isPresented: $fixing) { TimingFixView(walkMinutes: walkingMinutes) }
             .alert("Create an empty plan", isPresented: $manual) {
                 TextField("Plan name", text: $planName)
                 Button("Create") { Task { await store.perform { try await store.createSchedule(name: planName.nonempty ?? "Festival plan") } } }
                 Button("Cancel", role: .cancel) {}
-            } message: { Text("After creating the plan, use the + button to add whole performances to your own schedule.") }
+            } message: { Text("After creating the plan, use the + button to add performances and breaks to your own schedule.") }
             .refreshable { if !store.offline { await store.perform { try await store.refresh() } } }
     }
     @ViewBuilder private var planActions: some View {
+        if store.scope == .mine {
+            Button { history = true } label: { Label("History", systemImage: "clock.arrow.circlepath") }
+        }
         Button { describe = true } label: { Label("Describe", systemImage: "sparkles") }.disabled(!store.writable)
         Button { generate() } label: { Label("Compare", systemImage: "rectangle.split.2x1") }.disabled(!store.writable)
         Button { do { try store.saveOffline() } catch { store.errorMessage = error.localizedDescription } } label: { Label("Save offline", systemImage: "arrow.down.circle") }.disabled(store.offline || store.busy)
@@ -109,4 +114,64 @@ private enum PersonalEditEntry: Identifiable {
     var id: String { switch self { case .add: "add"; case .event(let item): item.id } }
     var item: ScheduleItem? { if case .event(let item) = self { item } else { nil } }
     var isAdd: Bool { if case .add = self { true } else { false } }
+}
+
+private struct PersonalPlanHistoryView: View {
+    @Environment(AppStore.self) private var store
+    @State private var revisions: [PersonalScheduleRevision]?
+    @State private var error: String?
+
+    var body: some View {
+        SheetShell(title: "Plan history") {
+            Screen {
+                if let error {
+                    StatusBanner(title: "History unavailable", message: error, symbol: "exclamationmark.triangle")
+                    Button("Retry") { Task { await load() } }
+                } else if let revisions {
+                    if revisions.isEmpty {
+                        EmptyState(symbol: "clock.arrow.circlepath", title: "No saved changes", message: "Changes to your plans appear here after you save them.")
+                    }
+                    ForEach(revisions) { revision in
+                        Card {
+                            Text(FestivalClock.dateTime(revision.savedAt)).font(.headline)
+                            if let schedule = store.schedules.first(where: { $0.id == revision.scheduleId }) {
+                                Text(schedule.name).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            ForEach(revision.changes.indices, id: \.self) { index in
+                                let change = revision.changes[index]
+                                VStack(alignment: .leading, spacing: 4) {
+                                    if let before = change.before, let after = change.after {
+                                        Label("Changed", systemImage: "arrow.left.arrow.right")
+                                        detail(before, prefix: "Before")
+                                        detail(after, prefix: "After")
+                                    } else if let after = change.after {
+                                        Label("Added", systemImage: "plus.circle")
+                                        detail(after)
+                                    } else if let before = change.before {
+                                        Label("Removed", systemImage: "minus.circle")
+                                        detail(before)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    ProgressView("Loading history")
+                }
+            }.task { await load() }
+        }
+    }
+
+    private func detail(_ item: ScheduleRevisionItem, prefix: String? = nil) -> some View {
+        let title = [prefix, item.label, item.stage, item.location].compactMap { $0 }.joined(separator: " · ")
+        return Text("\(title)\n\(FestivalClock.day(item.startTime)) · \(FestivalClock.range(item.startTime, item.endTime))")
+            .font(.subheadline).foregroundStyle(.secondary)
+    }
+
+    private func load() async {
+        error = nil
+        do { revisions = try await store.personalHistory() }
+        catch is CancellationError { }
+        catch { self.error = error.localizedDescription }
+    }
 }
