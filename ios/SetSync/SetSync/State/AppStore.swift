@@ -24,6 +24,10 @@ final class AppStore {
     var meetupProposals: [MeetupChangeProposal] = []
     var constraints: [SchedulingConstraint] = []
     var options: [ScheduleOption] = []
+    var optionsGeneratedForGroupID: String?
+    var optionsGeneratedForScheduleID: String?
+    var optionsGeneratedForRevision: Int?
+    var optionsGeneratedForMyPreferencesFingerprint: String?
     var artistNames: [String: String] = [:]
     var stageNames: [String: String] = [:]
     var userNames: [String: String] = [:]
@@ -67,6 +71,12 @@ final class AppStore {
     var hasSavedCopy: Bool { FileManager.default.fileExists(atPath: cacheURL.path) }
     var writable: Bool { !offline && !busy }
     var myPreferences: [ArtistPreference] { preferences.filter { $0.userId == user?.id } }
+    var myPreferencesFingerprint: String {
+        myPreferences
+            .sorted { $0.artistId < $1.artistId }
+            .map { "\($0.artistId)=\($0.priority)" }
+            .joined(separator: ";")
+    }
     var groupPath: String { "groups/\(selectedGroupID ?? "")" }
     func artist(_ id: String) -> String { artistNames[id] ?? performances.first(where: { $0.artistId == id })?.artistName ?? "Artist · \(id.shortID)" }
     func stage(_ id: String) -> String { stageNames[id] ?? stages.first(where: { $0.id == id })?.name ?? performances.first(where: { $0.stageId == id })?.stageName ?? "Stage · \(id.shortID)" }
@@ -255,8 +265,17 @@ final class AppStore {
     }
     func generate(aiText: String? = nil) async throws {
         try requireOnline()
+        let generatedGroupID = selectedGroupID
+        let generatedScheduleID = activeSchedule?.id
+        let generatedRevision = activeSchedule?.revision
+        let generatedPreferencesFingerprint = myPreferencesFingerprint
         let request = try aiText.map { try APIRequest.write(groupPath + "/ai/suggest-schedules", NaturalLanguageRequest(text: $0)) } ?? APIRequest(groupPath + "/schedule-options/generate", method: "POST")
-        let result: ScheduleGenerationResponse = try await repository.execute(request); options = result.options
+        let result: ScheduleGenerationResponse = try await repository.execute(request)
+        options = result.options
+        optionsGeneratedForGroupID = generatedGroupID
+        optionsGeneratedForScheduleID = generatedScheduleID
+        optionsGeneratedForRevision = generatedRevision
+        optionsGeneratedForMyPreferencesFingerprint = generatedPreferencesFingerprint
     }
     func apply(_ option: ScheduleOption) async throws {
         try requireOnline()
