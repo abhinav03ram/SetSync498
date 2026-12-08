@@ -127,14 +127,30 @@ struct PriorityPicker: View {
 struct AgendaRow: View {
     @Environment(AppStore.self) private var store
     let item: ScheduleItem
+    private var symbol: String {
+        switch item.itemType {
+        case "break": "cup.and.saucer"
+        case "meetup": "person.2"
+        default: "music.note"
+        }
+    }
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
-            VStack(alignment: .trailing, spacing: 4) { Text(FestivalClock.time(item.startTime)).font(.caption.weight(.semibold)); Text(FestivalClock.time(item.endTime)).font(.caption).foregroundStyle(.secondary) }.frame(width: 73, alignment: .trailing)
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(FestivalClock.time(item.startTime)).font(.caption.weight(.semibold))
+                Text(FestivalClock.time(item.endTime)).font(.caption).foregroundStyle(.secondary)
+                if FestivalClock.dayKey(item.startTime) != FestivalClock.dayKey(item.endTime) {
+                    Text(FestivalClock.day(item.endTime)).font(.caption2).foregroundStyle(.secondary)
+                }
+            }.frame(width: 73, alignment: .trailing)
             RoundedRectangle(cornerRadius: 2).fill(item.itemType == "break" ? Color.secondary.opacity(0.4) : SetSyncStyle.accent).frame(width: 3)
             VStack(alignment: .leading, spacing: 5) {
-                Label(store.title(item), systemImage: item.itemType == "break" ? "cup.and.saucer" : "music.note").font(.headline)
+                Label(store.title(item), systemImage: symbol).font(.headline)
                 if let subtitle = store.subtitle(item).nonempty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
                 Text(store.attendance(item)).font(.caption).foregroundStyle(.secondary)
+                if let duration = item.breakDurationMinutes {
+                    Text("\(duration) min rest").font(.caption).foregroundStyle(.secondary)
+                }
                 if let performance = store.performance(item),
                    let note = item.attendanceNote(for: performance) {
                     Text("Partial attendance · " + note).font(.caption).foregroundStyle(.secondary)

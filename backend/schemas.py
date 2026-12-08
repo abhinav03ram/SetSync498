@@ -120,8 +120,14 @@ class ConstraintCreateRequest(Model):
 class ParsedConstraintResponse(Model):
     constraints: list[ConstraintCreateRequest]
     explanation: str
+class ScheduleGenerationRequest(Model):
+    objective: Literal["balanced", "max_must_sees", "max_together"] | None = None
+    walking_minutes: int | None = Field(default=None, ge=0, le=120)
+class ScheduleSuggestionRequest(NaturalLanguageRequest):
+    walking_minutes: int | None = Field(default=None, ge=0, le=120)
 class ScheduleGenerationResponse(Model):
     options: list[ScheduleOption]
+    diagnostics: list[ScheduleDiagnostic] = Field(default_factory=list)
 class MeetupCreateRequest(Model):
     title: str | None = Field(default=None, min_length=1, max_length=120)
     marker: MapMarker | None = None

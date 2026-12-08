@@ -36,36 +36,56 @@ Breaks may contain a marker with `map_id`, `x` and `y`. A new or moved marker us
 
 ## Generation
 
-`POST /schedule-options/generate` (no body) loads members, festival performances, preferences and saved
-`scheduling_constraints`, computes options, stores them in `schedule_options` and returns them. Deterministic for the same data.
+`POST /schedule-options/generate` reads saved members, performances, preferences and confirmed constraints.
+An optional `objective` selects `balanced`, `max_must_sees` or `max_together`. With the default request, all
+three strategies propose candidates. A selected objective gives its candidate a place in the returned set
+when feasible. Every result is ordered by descending preference score, ascending stage changes, then a
+deterministic itinerary key. Scores use `must_see=+3`, `interested=+1`, `unrated=0`, and `skip=-2` per member
+per set, scaled by the portion attended. Stage changes are counted along each member's attendance route,
+including known-stage rest and meetup stops and excluding overnight gaps.
 
-Scores per member per set: `must_see=+3`, `interested=+1`, unrated `0`, `skip=-2`, scaled by the share of the set actually seen.
-
-Strategies (returned in this order, duplicates removed, so 0–3 options):
-
-| option_type | Idea |
+| option_type | Candidate strategy |
 |---|---|
-| `balanced` | Best response per member: own preferences + 1 point per friend at the same set (2 if a `togetherness` constraint exists). The friend bonus never applies to sets a member marked skip. Starts from the shared path. |
-| `max_must_sees` | Same with a +10 bonus for must-sees and only 0.25 per friend. |
-| `max_together` | One shared path for the whole group (sum of everyone's points + 1 per extra attendee). Members sit out only sets they are blocked from. |
+| `balanced` | Member preferences with a bonus for shared sets that the member has not marked skip. |
+| `max_must_sees` | Emphasizes must-see attendance in candidate selection. |
+| `max_together` | Starts from one shared route, allowing members to sit out blocked sets. |
 
-Assumptions: changing stages takes `DEFAULT_WALK_MINUTES = 10` (no walking data in the schema). Walking can make you late;
-a set is only planned when at least 50% of it can be seen, and the item's `start_time` is the arrival time.
-
-Constraints (types from Agent 5's `docs/ai.md`; `user_id` null = everyone):
-
-| type | Effect |
+| Constraint | Effect |
 |---|---|
-| `required_artist` | treated as must-see |
-| `excluded_artist` | never planned |
-| `preferred_stage` | +0.5 planning bonus for sets on that stage |
-| `break` | a free gap of `duration_minutes` inside `start`–`end`; lowest-value sets in the window are dropped until it fits; persisted as a `break` item |
-| `time_window` | only sets fully inside the window |
-| `togetherness` | doubles the friend bonus in `balanced` |
-| `max_walking_time` | `max_minutes`: no stage change needing a longer walk; null: penalty per stage change |
-| `meetup` | 15-minute busy slot at `time`; overlapping sets are blocked; persisted as a `meetup` item |
+| `required_artist` | Each affected member must attend a set by the artist. Must See ratings remain soft. |
+| `excluded_artist` | The affected member cannot attend this artist's sets. |
+| `preferred_stage` | Soft planning bonus for sets on that stage. |
+| `break` | Required uninterrupted rest inside its permitted window. |
+| `time_window` | Hard bounds on scheduling for the affected members. |
+| `togetherness` | Increases the friend bonus in the Balanced objective. |
+| `max_walking_time` | A numeric limit caps individual walks. An unspecified limit favors fewer changes. |
+| `meetup` | A required 15-minute activity at the given time. |
 
-Unknown or invalid constraints are ignored and listed in `feasibility.notes`.
+A null constraint owner applies to all members. Final validation expands shared items into individual
+timelines and checks actual attendance, overlap, coverage of mandatory events, and contiguous walking.
+The optimizer may leave early or arrive late where at least half of a performance can be attended.
+A known stage name or ID on a break or meetup supplies a travel location. Other free-text locations
+reserve event time without assuming a distance. The engine uses a single walking duration for stage
+changes, with a 10-minute backend default. Requests can supply `walking_minutes`, and the app sends
+its current walking allowance. Stored options keep that duration for apply-time validation. The
+festival database has no stage-pair walking data.
+
+Fallback search first considers low-cost changes to existing routes. It can also search chronological
+orders of performances, mandatory breaks and meetups per member with time-window and remaining
+requirement pruning. Flexible break placement considers alternative orders so one flexible break
+cannot permanently block a tighter window. Attendance and required activity content identifies
+duplicate options. Search uses a canonical feasible time placement for a given event order and
+does not enumerate timing-only variants. If its work budget runs out, it returns a `search_limit`
+diagnostic. An exhausted search without hitting the budget can rule out additional attendance choices
+or event orders within this model.
+
+The generation response is `{options, diagnostics}`. Each diagnostic has a code, message and relevant
+member, artist, performance or time fields where applicable. The latest batch and its rank and
+diagnostics are persisted atomically, even for an empty result. `GET /schedule-options` returns the
+ranked array and `GET /schedule-options?include_diagnostics=true` returns the full envelope. The
+current inputs must match the batch snapshot for it to appear. For options created before batch
+tracking, generate a new batch to populate the list. Applying an option also validates its items
+against current requirements. Regeneration leaves the active and personal schedules untouched.
 
 ### `details_json`
 
@@ -94,7 +114,8 @@ Unknown or invalid constraints are ignored and listed in `feasibility.notes`.
 All importable from `backend.scheduling` (re-exported) or `backend.scheduling_engine`; nothing here imports the AI modules.
 
 ```python
-generate_options(data: dict) -> list[ScheduleOption]          # Agent 5 contract; computes only, does not store
+generate_options(data: dict) -> list[ScheduleOption]          # Compatibility wrapper
+generate_options_result(data: dict) -> GenerationResult       # Options plus typed diagnostics
 generate_schedule_options(group_id, constraints=None, db=None) -> list[ScheduleOption]  # loads data + saved constraints; opens its own connection if db is None
 load_scheduling_data(db, group_id) -> dict                      # raises LookupError for unknown groups
 store_options(db, options) -> None
@@ -109,5 +130,4 @@ suggest_replacements(data, user_id, current_performance_ids, drop_performance_id
 
 ## Limitations
 
-- Walking time is one constant for every pair of stages; the schema has no stage coordinates.
 - Meetup list responses include the caller's RSVP and an aggregate accepted count.

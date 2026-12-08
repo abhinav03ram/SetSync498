@@ -57,7 +57,7 @@ def split_data(**extra):
 
 def test_three_distinct_strategies():
     options = engine.generate_options(split_data())
-    assert [o.option_type for o in options] == ["balanced", "max_must_sees", "max_together"]
+    assert [o.option_type for o in options] == ["max_must_sees", "balanced", "max_together"]
     plans = details(options)
     assignments = [json.dumps(d["assignments"], sort_keys=True) for d in plans.values()]
     assert len(set(assignments)) == 3
@@ -142,10 +142,14 @@ def test_long_walk_or_walking_limit_prevents_stage_change():
     festival = [perf("p1", "nova", "grove", "14:00", "15:00"), perf("p2", "echo", "canopy", "15:00", "16:00")]
     table = prefs({A: {"nova": "must_see", "echo": "interested"}})
     far = details(engine.generate_options(data(festival, table, [A], walking_minutes=40)))
-    assert all(d["assignments"][A] == ["p1"] for d in far.values())
+    assert far["balanced"]["assignments"][A] == ["p1"]
+    assert len(far) == 2
+    assert all(d["feasibility"]["feasible"] for d in far.values())
     limit = [{"user_id": A, "type": "max_walking_time", "parameters": {"max_minutes": 5}}]
     capped = details(engine.generate_options(data(festival, table, [A], constraints=limit)))
-    assert all(d["assignments"][A] == ["p1"] for d in capped.values())
+    assert capped["balanced"]["assignments"][A] == ["p1"]
+    assert capped["alternative"]["assignments"][A] == ["p2"]
+    assert all(d["metrics"]["stage_changes"] == 0 for d in capped.values())
 
 
 def test_break_is_respected():
@@ -204,7 +208,9 @@ def test_nothing_to_plan():
     assert engine.generate_options(data([], [], [A])) == []
     assert engine.generate_options(data(SPLIT_FESTIVAL, [], [])) == []
     everyone_skips = prefs({A: {"nova": "skip", "echo": "skip", "lumen": "skip", "vale": "skip"}})
-    assert engine.generate_options(data(SPLIT_FESTIVAL, everyone_skips, [A])) == []
+    options = engine.generate_options(data(SPLIT_FESTIVAL, everyone_skips, [A]))
+    assert len(options) >= 2
+    assert all(o.score < 0 for o in options)
 
 
 def test_detect_conflicts():

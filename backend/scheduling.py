@@ -13,6 +13,7 @@ an optimizer split assignment. A row with is_personal=1 belongs to its user alon
 The engine lives in scheduling_engine.py and is re-exported here for Agent 5.
 """
 import json
+from hashlib import sha256
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
@@ -30,6 +31,7 @@ from .scheduling_engine import (  # noqa: F401  (re-exported for Agent 5)
     detect_conflicts,
     festival_zone,
     generate_options,
+    generate_options_result,
     generate_schedule_options,
     iso,
     load_scheduling_data,
@@ -37,6 +39,7 @@ from .scheduling_engine import (  # noqa: F401  (re-exported for Agent 5)
     score_schedule,
     store_options,
     suggest_replacements,
+    validate_items,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["scheduling"], responses={501: {"model": APIError}})
@@ -169,46 +172,88 @@ def update_schedule(group_id: UUID, schedule_id: UUID, body: ScheduleUpdateReque
 
 # ---------------------------------------------------------------- options
 
-@router.post("/groups/{group_id}/schedule-options/generate", response_model=ScheduleGenerationResponse)
-def generate(group_id: UUID, user=Depends(require_member), db=Depends(get_db)):
+def scheduling_input_digest(data):
+    encoded = json.dumps(data, sort_keys=True, separators=(",", ":"))
+    return sha256(encoded.encode()).hexdigest()
+
+
+def read_generation_inputs(db, group_id):
+    db.execute("BEGIN")
     load_group(db, group_id)
-    options = generate_schedule_options(str(group_id), db=db)
-    store_options(db, options)
-    return ScheduleGenerationResponse(options=options)
+    data = load_scheduling_data(db, group_id)
+    db.rollback()
+    return data
 
 
-@router.get("/groups/{group_id}/schedule-options", response_model=list[ScheduleOption])
-def list_options(group_id: UUID, user=Depends(require_member), db=Depends(get_db)):
-    rows = db.execute("SELECT * FROM schedule_options WHERE group_id=? ORDER BY rowid", (str(group_id),))
-    return [ScheduleOption.model_validate(dict(r)) for r in rows]
+def publish_generation(db, group_id, input_digest, result):
+    """Publish one complete batch, including an empty result, for current inputs."""
+    db.execute("BEGIN IMMEDIATE")
+    load_group(db, group_id)
+    if input_digest != scheduling_input_digest(load_scheduling_data(db, group_id)):
+        raise HTTPException(409, "Scheduling inputs changed during generation. Generate options again.")
+    for option in result.options:
+        details = json.loads(option.details_json)
+        details["input_digest"] = input_digest
+        option.details_json = json.dumps(details)
+    store_options(db, result.options)
+    db.execute(
+        """INSERT INTO schedule_option_batches (group_id, input_digest, option_ids, diagnostics) VALUES (?,?,?,?)
+           ON CONFLICT(group_id) DO UPDATE SET input_digest=excluded.input_digest,
+           option_ids=excluded.option_ids, diagnostics=excluded.diagnostics""",
+        (str(group_id), input_digest, json.dumps([str(option.id) for option in result.options]),
+         json.dumps([diagnostic.model_dump(mode="json") for diagnostic in result.diagnostics])),
+    )
+    return ScheduleGenerationResponse(options=result.options, diagnostics=result.diagnostics)
 
 
-def option_rows(db, group, details, members):
-    """Validate an option's items against current data and return rows to insert."""
+@router.post("/groups/{group_id}/schedule-options/generate", response_model=ScheduleGenerationResponse)
+def generate(group_id: UUID, body: ScheduleGenerationRequest | None = None, user=Depends(require_member), db=Depends(get_db)):
+    data = read_generation_inputs(db, group_id)
+    digest = scheduling_input_digest(data)
+    if body is not None:
+        data["objective"] = body.objective
+        if body.walking_minutes is not None:
+            data["walking_minutes"] = body.walking_minutes
+    return publish_generation(db, group_id, digest, generate_options_result(data))
+
+
+@router.get("/groups/{group_id}/schedule-options", response_model=list[ScheduleOption] | ScheduleGenerationResponse)
+def list_options(group_id: UUID, include_diagnostics: bool = False, user=Depends(require_member), db=Depends(get_db)):
+    db.execute("BEGIN")
+    batch = db.execute("SELECT * FROM schedule_option_batches WHERE group_id=?", (str(group_id),)).fetchone()
+    if batch is None or batch["input_digest"] != scheduling_input_digest(load_scheduling_data(db, group_id)):
+        return ScheduleGenerationResponse(options=[]) if include_diagnostics else []
+    rows = db.execute(
+        """SELECT option.* FROM json_each(?) AS ranked JOIN schedule_options AS option
+           ON option.id=ranked.value WHERE option.group_id=? ORDER BY ranked.key""",
+        (batch["option_ids"], str(group_id)),
+    )
+    options = [ScheduleOption.model_validate(dict(r)) for r in rows]
+    if include_diagnostics:
+        return ScheduleGenerationResponse(options=options, diagnostics=json.loads(batch["diagnostics"]))
+    return options
+
+
+def option_rows(data, details):
+    """Use the engine's current feasibility rules before preparing storage rows."""
     items = details.get("items") if isinstance(details, dict) else None
     if not isinstance(items, list):
         raise HTTPException(422, "Option has no items to apply")
-    rows = []
-    for item in items:
-        try:
-            kind = item["item_type"]
-            start, end = parse_time(item["start_time"]), parse_time(item["end_time"])
-        except (KeyError, TypeError, ValueError):
-            raise HTTPException(422, "Option contains an invalid item; generate options again")
-        owner = item.get("user_id")
-        performance_id = item.get("performance_id")
-        if kind not in ITEM_TYPES or end <= start:
-            raise HTTPException(422, "Option contains an invalid item; generate options again")
-        if owner is not None and str(owner) not in members:
-            raise HTTPException(422, "Option refers to someone who is no longer in the group; generate options again")
-        if kind == "performance":
-            performance = db.execute("SELECT festival_id, group_id FROM performances WHERE id=?", (str(performance_id),)).fetchone()
-            if performance is None or performance["festival_id"] != group["festival_id"] or performance["group_id"] not in (None, group["id"]):
-                raise HTTPException(422, "Option refers to a set that no longer exists; generate options again")
-        elif performance_id is not None:
-            raise HTTPException(422, "Only performance items can reference a performance")
-        rows.append((str(performance_id) if performance_id else None, str(owner) if owner else None, kind, iso(start), iso(end)))
-    return rows
+    saved_digest = details.get("input_digest")
+    if saved_digest is not None and saved_digest != scheduling_input_digest(data):
+        raise HTTPException(409, "Scheduling inputs changed. Generate options again before applying a plan.")
+    if saved_digest is not None:
+        data["walking_minutes"] = details.get("assumptions", {}).get("walking_minutes_between_stages", DEFAULT_WALK_MINUTES)
+    data["constraints"] = [*data["constraints"], *details.get("run_constraints", [])]
+    if problems := validate_items(build_context(data), items):
+        raise HTTPException(422, f"{problems[0]['message']} Generate options again.")
+    return [
+        (item.get("performance_id"), item.get("user_id"), item["item_type"],
+         iso(parse_time(item["start_time"])), iso(parse_time(item["end_time"])),
+         item.get("label") if item["item_type"] != "performance" else None,
+         item.get("location") if item["item_type"] != "performance" else None)
+        for item in items
+    ]
 
 
 @router.post("/groups/{group_id}/schedule-options/{option_id}/apply", response_model=Schedule)
@@ -222,8 +267,7 @@ def apply_option(group_id: UUID, option_id: UUID, user=Depends(require_creator),
         details = json.loads(option["details_json"])
     except ValueError:
         raise HTTPException(422, "Option details are not valid JSON")
-    members = {r["user_id"] for r in db.execute("SELECT user_id FROM group_members WHERE group_id=?", (group["id"],))}
-    rows = option_rows(db, group, details, members)
+    rows = option_rows(load_scheduling_data(db, group_id), details)
 
     target = None
     if option["schedule_id"]:
@@ -238,7 +282,9 @@ def apply_option(group_id: UUID, option_id: UUID, user=Depends(require_creator),
         db.execute("DELETE FROM schedule_items WHERE schedule_id=? AND is_personal=0", (schedule_id,))
         db.execute("UPDATE schedules SET revision=revision+1 WHERE id=?", (schedule_id,))
     db.executemany(
-        "INSERT INTO schedule_items (id, schedule_id, performance_id, user_id, item_type, start_time, end_time) VALUES (?,?,?,?,?,?,?)",
+        """INSERT INTO schedule_items
+           (id, schedule_id, performance_id, user_id, item_type, start_time, end_time, break_name, break_location)
+           VALUES (?,?,?,?,?,?,?,?,?)""",
         [(str(uuid4()), schedule_id, *row) for row in rows])
     db.execute("UPDATE schedule_options SET schedule_id=? WHERE id=?", (schedule_id, option["id"]))
     activate(db, group["id"], schedule_id) # turns all is_active for all schedules for the current group to 0 and the current one's to 1
@@ -391,7 +437,7 @@ def validate_split_edits(previous, proposed):
 def group_timing_checks(db, group_id, schedule_id, previous, proposed, walking_minutes, allow_walking):
     """Validate inherited paths independently, grandfathering existing timing issues."""
     data = load_scheduling_data(db, group_id)
-    ctx = build_context(data)
+    ctx = build_context(data, apply_availability=False)
     walking_minutes = max(ctx.walk_minutes, walking_minutes or 0)
     customized = {row["user_id"] for row in db.execute(
         "SELECT user_id FROM personal_schedule_snapshots WHERE schedule_id=?", (schedule_id,)
