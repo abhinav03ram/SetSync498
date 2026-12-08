@@ -37,6 +37,10 @@ class FestivalCreateRequest(Model):
         except (ZoneInfoNotFoundError, ValueError):
             raise ValueError(f"Unknown timezone '{value}'; use an IANA name like 'America/Detroit'")
         return value
+class FestivalUpdateRequest(Model):
+    location: str | None = None
+
+
 class PerformanceCreateRequest(Model):
     artist_id: UUID
     stage_id: UUID

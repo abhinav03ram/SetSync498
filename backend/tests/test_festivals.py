@@ -38,6 +38,23 @@ def test_festival_create_read_and_persistence(client, db_path):
     assert festival["timezone"] == "UTC"
 
 
+def test_festival_location_update_is_creator_only_and_preserves_omitted_location(client, db_path):
+    seed(db_path)
+    as_user(client)
+    original = client.post("/api/v1/festivals", json={
+        "name": "Test Fest", "location": "Legacy venue outside town", "start_date": "2027-06-01",
+    }).json()
+    path = f"/api/v1/festivals/{original['id']}"
+    assert client.patch(path, json={}).json() == original
+    as_user(client, 2)
+    assert client.patch(path, json={"location": "Detroit, MI"}).status_code == 403
+    assert client.get(path).json() == original
+    as_user(client)
+    updated = {**original, "location": "Detroit, MI"}
+    assert client.patch(path, json={"location": updated["location"]}).json() == updated
+    assert client.get(path).json() == updated
+
+
 def test_festival_timezone_is_stored_and_validated(client, db_path):
     seed(db_path)
     as_user(client)

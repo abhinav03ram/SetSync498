@@ -440,6 +440,20 @@ final class AppStore {
         return try await repository.festivalMap(festivalID: festivalID, revision: revision)
     }
 
+    func updateFestivalLocation(_ draft: FestivalLocationDraft, for festival: Festival) async throws {
+        try requireOnline()
+        guard draft.edited else { return }
+        guard let user, festival.createdBy == user.id else {
+            throw APIError(code: "403", message: "Only the festival creator can edit its location.")
+        }
+        guard let location = try draft.locationForEdit() else { return }
+        let request = FestivalUpdateRequest(location: location)
+        let updated: Festival = try await repository.execute(try .write("festivals/" + festival.id, method: "PATCH", request))
+        guard self.user?.id == user.id, !offline else { return }
+        if let index = festivals.firstIndex(where: { $0.id == updated.id }) { festivals[index] = updated }
+        notice = "Festival location saved."
+    }
+
     func uploadFestivalMap(festivalID: String, upload: MapImageUpload) async throws {
         try requireOnline()
         try await repository.uploadFestivalMap(festivalID: festivalID, upload: upload)

@@ -237,7 +237,18 @@ actor MockRepository: SetSyncRepository {
             return tables["festivals"]!
         }
         if parts.first == "festivals", parts.count >= 2 {
-            if parts.count == 2 { return try one("festivals", "id", parts[1]) }
+            if parts.count == 2 {
+                guard let index = tables["festivals"]?.firstIndex(where: { $0["id"] as? String == parts[1] }) else {
+                    throw fail("Festival not found")
+                }
+                if r.method == "PATCH" {
+                    guard tables["festivals"]![index]["created_by"] as? String == DemoFixture.userID else {
+                        throw APIError(code: "403", message: "Only the festival creator can edit its location.")
+                    }
+                    if let location = body["location"] { tables["festivals"]![index]["location"] = location }
+                }
+                return tables["festivals"]![index]
+            }
             // Like the server: the published lineup only, never a group's additions.
             return rows("performances", "festival_id", parts[1]).filter { Self.visible($0, to: nil) }
         }
