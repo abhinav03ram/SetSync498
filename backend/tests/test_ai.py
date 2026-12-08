@@ -33,15 +33,25 @@ def login(client, db_path):
 
 
 class FakeLLM:
-    """Stands in for the chat API: answers with the drafts a test sets and remembers the headers it was sent."""
+    """Stands in for the chat API and remembers what it was sent.
+
+    It gives the queued `replies` first, one per call, and after that the `drafts` a test sets.
+    """
 
     def __init__(self):
         self.drafts = []
+        self.replies = []
         self.headers = None
+        self.sent = []
 
     def __call__(self, url, **kwargs):
         self.headers = kwargs["headers"]
-        content = json.dumps({"drafts": self.drafts})
+        # Each call's messages: [system prompt, user message].
+        self.sent.append(kwargs["json"]["messages"])
+        reply = {"drafts": self.drafts}
+        if self.replies:
+            reply = self.replies.pop(0)
+        content = json.dumps(reply)
         body = {"choices": [{"message": {"content": content}}]}
         return httpx.Response(200, json=body, request=httpx.Request("POST", url))
 
@@ -127,9 +137,36 @@ def test_parse_unknown_artist_or_nothing_found(client, login, llm):
     response = client.post(PARSE, json={"text": "must see Taylor Swift"})
     assert response.status_code == 422
     assert "Unknown artist 'Taylor Swift'" in response.json()["message"]
+    # The LLM was asked twice: once for the request, once to correct its rejected answer.
+    assert len(llm.sent) == 2
 
     llm.drafts = []
     assert client.post(PARSE, json={"text": "make it fun"}).status_code == 422
+
+
+def test_parser_is_told_the_festivals_names(client, login, llm):
+    login(MEMBER)
+    llm.drafts = [{"type": "togetherness"}]
+    assert client.post(PARSE, json={"text": "keep us together"}).status_code == 200
+    # Context: the user message carries the lineup's artist and stage names next to the request.
+    message = llm.sent[0][1]["content"]
+    assert "nova" in message and "mira sol" in message and "grove" in message
+    assert "keep us together" in message
+
+
+def test_parser_corrects_a_rejected_answer(client, login, llm):
+    login(MEMBER)
+    # The first answer names an artist the lineup does not have; the second answer fixes it.
+    llm.replies = [
+        {"drafts": [{"type": "required_artist", "artist": "Nova Band"}]},
+        {"drafts": [{"type": "required_artist", "artist": "Nova"}]},
+    ]
+    response = client.post(PARSE, json={"text": "must see the Nova band"})
+    assert response.status_code == 200
+    assert json.loads(response.json()["constraints"][0]["parameters_json"]) == {"artist_id": NOVA}
+    # Self-correction: the second call tells the LLM why its first answer was rejected.
+    assert len(llm.sent) == 2
+    assert "Unknown artist 'Nova Band' at this festival" in llm.sent[1][1]["content"]
 
 
 def test_llm_failure_is_a_provider_error(client, login, llm, monkeypatch, db_path):
@@ -174,6 +211,76 @@ def test_suggest_uses_saved_and_typed_constraints(client, login, llm, db_path):
         stored = {row["id"] for row in db.execute("SELECT id FROM schedule_options")}
     assert stored == {o["id"] for o in options}
     assert [c["type"] for c in client.get(CONSTRAINTS).json()] == ["excluded_artist"]
+
+
+LATE_TO_VALE = "Arrives 10 min late to Vale (Canopy, 10:00-11:00) after walking from another stage"
+
+
+def details_of(response):
+    return [json.loads(option["details_json"]) for option in response.json()["options"]]
+
+
+def test_coordinator_proposes_a_constraint_and_the_engine_runs_again(client, login, llm):
+    login(MEMBER)
+    # The parser finds no request. The best plan has one tradeoff (the organizer is late to Vale), so the
+    # coordinator is asked, and it answers with a constraint for that member.
+    llm.replies = [
+        {"drafts": []},
+        {"tradeoff": 1, "draft": {"type": "max_walking_time", "max_minutes": 0}, "reason": "Staying at one stage means nobody is late."},
+    ]
+    response = client.post(SUGGEST, json={"text": "plan our day"})
+    assert response.status_code == 200
+
+    # The coordinator is a second role: its own prompt, and the plan's tradeoffs as numbered lines.
+    system, message = llm.sent[1]
+    assert system["content"] == ai.COORDINATOR_PROMPT
+    assert message["content"] == f"Tradeoff 1: {LATE_TO_VALE}"
+
+    # The engine ran again with that constraint, owned by the member who had the tradeoff.
+    adjusted = [details for details in details_of(response) if "explanation" in details]
+    assert len(adjusted) == 1
+    plan = adjusted[0]
+    assert {"user_id": CREATOR, "type": "max_walking_time", "parameters": {"max_minutes": 0}} in plan["constraints_applied"]
+    # The new plan has no tradeoffs left, and its explanation carries the coordinator's reason.
+    assert all(member["tradeoffs"] == [] for member in plan["members"])
+    assert plan["explanation"] == f"AI adjusted this plan: Staying at one stage means nobody is late. {plan['summary']}"
+    # With nothing left to fix, the loop stops without asking the coordinator again.
+    assert len(llm.sent) == 2
+
+
+def test_adjustment_that_does_not_help_is_dropped(client, login, llm):
+    login(MEMBER)
+    # Asking for more time together does not remove the late arrival, so the first options are kept.
+    llm.replies = [
+        {"drafts": []},
+        {"tradeoff": 1, "draft": {"type": "togetherness"}, "reason": "Stay together."},
+    ]
+    response = client.post(SUGGEST, json={"text": "plan our day"})
+    assert response.status_code == 200
+    for details in details_of(response):
+        assert details["constraints_applied"] == []
+        assert "explanation" not in details
+    assert len(llm.sent) == 2
+
+
+def test_coordinator_failure_still_returns_the_options(client, login, llm, monkeypatch):
+    login(MEMBER)
+
+    # The provider answers the parser, then stops answering before the coordinator's turn.
+    def parser_then_timeout(url, **kwargs):
+        if llm.sent:
+            raise httpx.TimeoutException("slow")
+        return llm(url, **kwargs)
+    monkeypatch.setattr(ai.httpx, "post", parser_then_timeout)
+
+    response = client.post(SUGGEST, json={"text": "plan our day"})
+    assert response.status_code == 200
+    # Fallback: the options come back as the engine first made them.
+    options = details_of(response)
+    assert len(options) == 2
+    for details in options:
+        assert details["constraints_applied"] == []
+        assert "explanation" not in details
 
 
 # ---------------------------------------------------------------- what a generated option changes
