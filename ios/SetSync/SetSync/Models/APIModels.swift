@@ -179,6 +179,10 @@ struct ExplanationResponse: Codable, Sendable {
     let explanation: String
 }
 
+struct FestivalUpdateRequest: Codable, Sendable {
+    let location: String
+}
+
 struct FestivalCreateRequest: Codable, Sendable {
     let name: String
     let location: String?

@@ -30,7 +30,7 @@ from .lineup import visible
 from .festival_maps import MAX_MAP_BYTES, normalize_map
 from .schemas import (
     Artist, ArtistCreateRequest, ArtistPreference, ArtistPreferenceRequest, ExplanationResponse,
-    Festival, FestivalCreateRequest, FestivalMapMetadata, Performance, PerformanceCreateRequest,
+    Festival, FestivalCreateRequest, FestivalMapMetadata, FestivalUpdateRequest, Performance, PerformanceCreateRequest,
     PerformanceUpdateRequest, SpotifyConnectResponse, SpotifyImportRequest, SpotifyConnectionStatus,
     Stage, StageCreateRequest, StageUpdateRequest,
 )
@@ -275,6 +275,16 @@ def create_festival(body: FestivalCreateRequest, user=Depends(current_user), db=
 
 @router.get("/festivals/{festival_id}", response_model=Festival)
 def get_festival(festival_id: UUID, user=Depends(current_user), db=Depends(get_db)):
+    return _row(Festival, _festival(db, festival_id))
+
+
+@router.patch("/festivals/{festival_id}", response_model=Festival)
+def update_festival(festival_id: UUID, body: FestivalUpdateRequest, user=Depends(current_user), db=Depends(get_db)):
+    festival = _festival(db, festival_id)
+    if festival["created_by"] != user["id"]:
+        raise HTTPException(403, "Only the festival creator can edit its location")
+    if "location" in body.model_fields_set:
+        db.execute("UPDATE festivals SET location=? WHERE id=?", (body.location, festival["id"]))
     return _row(Festival, _festival(db, festival_id))
 
 

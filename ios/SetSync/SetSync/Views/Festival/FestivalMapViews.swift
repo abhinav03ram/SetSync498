@@ -188,10 +188,28 @@ struct FestivalMapManagementView: View {
     @State private var failure: String?
     @State private var checking = true
     @State private var uploading = false
+    @State private var location: FestivalLocationDraft
+
+    init(festival: Festival) {
+        self.festival = festival
+        _location = State(initialValue: FestivalLocationDraft(original: festival.location))
+    }
 
     var body: some View {
-        SheetShell(title: "Manage festival map") {
+        SheetShell(title: "Manage festival") {
             Form {
+                if let user = store.user, festival.createdBy == user.id {
+                    Section("Festival location") {
+                        CityLocationPicker(draft: $location)
+                        Button("Save location") {
+                            Task {
+                                if await store.perform({ try await store.updateFestivalLocation(location, for: festival) }) {
+                                    dismiss()
+                                }
+                            }
+                        }.disabled(!location.edited || !store.writable || uploading)
+                    }
+                }
                 Section(festival.name) {
                     if checking { ProgressView("Loading current map") }
                     else if let current {

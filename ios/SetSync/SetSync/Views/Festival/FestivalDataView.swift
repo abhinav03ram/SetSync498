@@ -8,7 +8,7 @@ struct FestivalDataView: View {
         Screen {
             FestivalHeader()
             if let festival = store.festival, festival.createdBy == store.user?.id, !store.offline {
-                Button("Manage festival map", systemImage: "map") { managingMap = festival }
+                Button("Manage festival", systemImage: "gearshape") { managingMap = festival }
                     .disabled(!store.writable)
             }
             if store.canAddPerformances { Eyebrow("Your group’s lineup") }
