@@ -208,13 +208,19 @@ def publish_generation(db, group_id, input_digest, result):
 
 @router.post("/groups/{group_id}/schedule-options/generate", response_model=ScheduleGenerationResponse)
 def generate(group_id: UUID, body: ScheduleGenerationRequest | None = None, user=Depends(require_member), db=Depends(get_db)):
+    from .ai_explain import explain_changes
+
     data = read_generation_inputs(db, group_id)
     digest = scheduling_input_digest(data)
     if body is not None:
         data["objective"] = body.objective
         if body.walking_minutes is not None:
             data["walking_minutes"] = body.walking_minutes
-    return publish_generation(db, group_id, digest, generate_options_result(data))
+    result = generate_options_result(data)
+    # Explanations are computed before publishing so stored options carry them.
+    explain_changes(db, group_id, user["id"], result.options, data,
+                    baseline_option_id=body.baseline_option_id if body is not None else None)
+    return publish_generation(db, group_id, digest, result)
 
 
 @router.get("/groups/{group_id}/schedule-options", response_model=list[ScheduleOption] | ScheduleGenerationResponse)

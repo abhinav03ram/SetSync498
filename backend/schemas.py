@@ -117,12 +117,16 @@ class ConstraintCreateRequest(Model):
     user_id: UUID | None = None
     type: str
     parameters_json: str
+    # A confirmed revision of an earlier input (same member scope) replaces it in one step.
+    replaces_id: UUID | None = None
 class ParsedConstraintResponse(Model):
     constraints: list[ConstraintCreateRequest]
     explanation: str
 class ScheduleGenerationRequest(Model):
     objective: Literal["balanced", "max_must_sees", "max_together"] | None = None
     walking_minutes: int | None = Field(default=None, ge=0, le=120)
+    # Compare the new options with this unapplied option instead of the applied group plan.
+    baseline_option_id: UUID | None = None
 class ScheduleSuggestionRequest(NaturalLanguageRequest):
     walking_minutes: int | None = Field(default=None, ge=0, le=120)
 class ScheduleGenerationResponse(Model):
@@ -143,10 +147,72 @@ class SpotifyImportRequest(Model):
     artist_ids: list[str]
 class SpotifyConnectResponse(Model):
     authorization_url: str
+class ConflictItemDraft(Model):
+    """One row of an unsaved personal plan. The server checks it against the lineup before use."""
+    id: str | None = Field(default=None, max_length=64)
+    item_type: Literal["performance", "break", "meetup"] = "performance"
+    performance_id: UUID | None = None
+    user_id: UUID | None = None
+    start_time: AwareDatetime
+    end_time: AwareDatetime
+    break_name: str | None = Field(default=None, max_length=120)
+    break_location: str | None = Field(default=None, max_length=240)
 class ConflictRequest(Model):
-    performance_ids: list[UUID]
+    # Performances to explain. Without `items` the caller's saved personal plan is the context.
+    performance_ids: list[UUID] = Field(default_factory=list, max_length=200)
+    items: list[ConflictItemDraft] | None = Field(default=None, max_length=300)
+    walking_minutes: int | None = Field(default=None, ge=0, le=120)
 class ExplanationResponse(Model):
     explanation: str
+class ConflictPerformance(Model):
+    performance_id: str
+    artist_name: str
+    stage_name: str
+    start_time: AwareDatetime  # attendance window
+    end_time: AwareDatetime
+    set_start_time: AwareDatetime  # official set
+    set_end_time: AwareDatetime
+class ProposedItem(Model):
+    id: str | None = None  # the existing item's id; None for a newly added set
+    item_type: str
+    performance_id: str | None = None
+    start_time: AwareDatetime
+    end_time: AwareDatetime
+    break_name: str | None = None
+    break_location: str | None = None
+class ConflictChange(Model):
+    action: Literal["adjust", "replace"]
+    performance_id: str
+    replaced_performance_id: str | None = None
+    artist_name: str
+    stage_name: str
+    start_time: AwareDatetime
+    end_time: AwareDatetime
+    previous_start_time: AwareDatetime | None = None
+    previous_end_time: AwareDatetime | None = None
+class ConflictRecommendation(Model):
+    kind: Literal["leave_earlier", "arrive_later", "shorten_both", "other_set_same_artist", "replacement"]
+    message: str
+    changes: list[ConflictChange]
+    proposed_items: list[ProposedItem]
+    preference_change: float
+    resolves_all_conflicts: bool
+class ConflictDetail(Model):
+    type: Literal["overlap", "walking"]
+    performance_ids: list[str]
+    performances: list[ConflictPerformance]
+    other_label: str | None = None  # a break or meetup involved in the conflict
+    overlap_minutes: float | None = None
+    available_minutes: float | None = None
+    required_walk_minutes: float | None = None
+    shortfall_minutes: float | None = None
+    message: str
+    recommendations: list[ConflictRecommendation] = Field(default_factory=list)
+    no_alternative_reason: str | None = None
+class ConflictExplanationResponse(ExplanationResponse):
+    conflicts: list[ConflictDetail] = Field(default_factory=list)
+    schedule_source: Literal["saved_plan", "unsaved_edits", "selected_performances"]
+    walking_minutes: float
 class APIError(Model):
     code: str
     message: str
