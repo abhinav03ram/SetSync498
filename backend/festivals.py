@@ -71,10 +71,22 @@ def _spotify_api_get(path, access_token, params=None):
 def _provider_error(exc):
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
+        detail = None
+        try:
+            payload = exc.response.json()
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            err = payload.get("error")
+            if isinstance(err, dict):
+                detail = err.get("message")
+            elif isinstance(err, str):
+                detail = err
         if status == 429:
             raise HTTPException(503, "Spotify rate limit reached; retry later")
         if status in (401, 403):
-            raise HTTPException(502, "Spotify authorization failed or required scope was not granted")
+            suffix = f": {detail}" if detail else ""
+            raise HTTPException(502, f"Spotify authorization failed or required scope was not granted (HTTP {status}){suffix}")
     raise HTTPException(502, "Spotify API request failed")
 
 
@@ -596,15 +608,34 @@ def spotify_import(body: SpotifyImportRequest, user=Depends(current_user), db=De
     if len(body.artist_ids) > 50:
         raise HTTPException(422, "At most 50 artist IDs may be imported per request")
     token = _access_token(db, user["id"])
-    imported = []
-    for spotify_id in dict.fromkeys(body.artist_ids):
+    spotify_ids = list(dict.fromkeys(body.artist_ids))
+    for spotify_id in spotify_ids:
         if not spotify_id.isalnum() or len(spotify_id) != 22:
             raise HTTPException(422, "Invalid Spotify artist ID")
-        try:
-            item = _spotify_api_get(f"/artists/{spotify_id}", token)
-        except (httpx.HTTPError, ValueError) as exc:
+
+    # Spotify supports batching up to 50 artists per request. This keeps the
+    # import UI responsive when the user imports their full top-50.
+    #
+    # In case Spotify rejects the batch endpoint for some auth configurations,
+    # fall back to per-artist requests so the user can still import.
+    try:
+        payload = _spotify_api_get("/artists", token, {"ids": ",".join(spotify_ids)})
+        items = payload.get("artists") if isinstance(payload, dict) else None
+        if not isinstance(items, list):
+            raise HTTPException(502, "Spotify API request failed")
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in (401, 403):
+            items = []
+            for spotify_id in spotify_ids:
+                try:
+                    items.append(_spotify_api_get(f"/artists/{spotify_id}", token))
+                except (httpx.HTTPError, ValueError) as inner:
+                    _provider_error(inner)
+        else:
             _provider_error(exc)
-        imported.extend(_sync_artists(db, [item]))
+    except (httpx.HTTPError, ValueError) as exc:
+        _provider_error(exc)
+    imported = _sync_artists(db, [item for item in items if isinstance(item, dict)])
     for artist in imported:
         db.execute("INSERT OR IGNORE INTO spotify_imported_artists(user_id,artist_id) VALUES (?,?)", (user["id"], str(artist.id)))
     return imported

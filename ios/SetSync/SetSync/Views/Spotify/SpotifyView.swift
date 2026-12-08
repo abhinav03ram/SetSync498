@@ -71,6 +71,14 @@ struct SpotifyView: View {
                         }
                     }
                     if artists.isEmpty { Text("Spotify returned no top artists for this account.").foregroundStyle(.secondary) }
+                    if importing {
+                        HStack(spacing: 12) {
+                            ProgressView()
+                            Text("Importing artists…")
+                        }
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 6)
+                    }
                     PrimaryButton(title: applied ? "Artists imported" : "Import \(artists.count) artists", enabled: store.writable && !applied && !importing && !artists.isEmpty) {
                         importing = true
                         let selected = applicable

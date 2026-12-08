@@ -99,7 +99,11 @@ def test_mac_helper_rejects_nonlocal_credentials_target():
 def test_import_collection_is_explicit_persistent_idempotent_and_user_scoped(signed, db_path, monkeypatch):
     save(db_path)
     item = {'id': '3'*22, 'name': 'Real favorite'}
-    monkeypatch.setattr(festivals, '_spotify_api_get', lambda path, *a, **kw: {'items': [item]} if path == '/me/top/artists' else item)
+    monkeypatch.setattr(
+        festivals,
+        '_spotify_api_get',
+        lambda path, *a, **kw: {'items': [item]} if path == '/me/top/artists' else {'artists': [item]},
+    )
     assert signed.get('/api/v1/spotify/artists').status_code == 200
     assert signed.get('/api/v1/spotify/imported').json() == []
     response = signed.post('/api/v1/spotify/import', json={'artist_ids': [item['id']]})
@@ -129,7 +133,14 @@ def test_saved_imports_survive_restart_and_authorization_reset(signed, db_path, 
     save(db_path)
     items = {'5'*22: {'id': '5'*22, 'name': 'First artist'},
              '6'*22: {'id': '6'*22, 'name': 'Second artist'}}
-    monkeypatch.setattr(festivals, '_spotify_api_get', lambda path, *a, **kw: items[path.rsplit('/', 1)[-1]])
+
+    def provider(path, *args, **kwargs):
+        assert path == '/artists'
+        ids = (kwargs.get('params') or {}).get('ids')
+        assert isinstance(ids, str)
+        return {'artists': [items[provider_id] for provider_id in ids.split(',') if provider_id in items]}
+
+    monkeypatch.setattr(festivals, '_spotify_api_get', provider)
     for provider_id in items:
         response = signed.post('/api/v1/spotify/import', json={'artist_ids': [provider_id]})
         assert response.status_code == 200, response.text
