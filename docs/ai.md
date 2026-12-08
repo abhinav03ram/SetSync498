@@ -36,8 +36,7 @@ Errors: 403 not a member, 422 unknown constraint type / missing parameter / unkn
 | `meetup` | `{"location", "time"}` | `location`, `time` |
 
 Times are timezone-aware ISO-8601. `validate_constraint` only checks that the type is known and its required keys are present
-(`REQUIRED_KEYS` in `ai.py`). Values are not checked here: the engine ignores a constraint it cannot use and
-lists it in the option's `feasibility.notes`.
+(`REQUIRED_KEYS` in `ai.py`). The engine reports malformed hard requirements in generation diagnostics and records skipped soft constraints in `feasibility.notes`.
 
 ## Parsing (`ai.py`)
 
@@ -54,14 +53,16 @@ lists it in the option's `feasibility.notes`.
 - Config (environment): `AI_API_KEY` (required), `AI_BASE_URL` (default OpenAI), `AI_MODEL` (default `gpt-6-luna`,
   sent with `reasoning_effort: none`). 20 s timeout.
 - Clock times are read on the festival's first day with sets, in the festival's `timezone` (an IANA name such as
-  `America/Detroit`), so "6 pm" means 6 pm where the festival is held.
+  `America/Detroit`), so "6 pm" means 6 pm where the festival is held. A break with an earlier end clock than its
+  start clock ends the following day.
 - Artist and stage names are matched ignoring case against the sets the group can see; an unknown name is 422.
 
 ## Suggesting schedules
 
-`suggest-schedules` parses the text the same way, then calls Agent 4's `generate_schedule_options(group_id, constraints, db)`,
-which loads the group's data and saved constraints and adds the typed ones. The options are stored with `store_options`
-so one can be applied through `POST /schedule-options/{option_id}/apply`. The typed constraints are not saved.
+`suggest-schedules` parses the text and runs the optimizer with saved inputs plus the preview requirements.
+It publishes ranked options and diagnostics through the same persistence workflow as standard generation.
+Preview requirements are attached to the proposed options for apply-time validation. Saving confirmed
+requirements through `POST /constraints` is the workflow for future standard generation.
 
 Before the options are stored, `negotiate` lets the LLM improve them, in a second role (`COORDINATOR_PROMPT`).
 The engine already lists each member's tradeoffs in an option ("Arrives 10 min late to Vale ..."). Up to `MAX_ROUNDS` (2) times:
@@ -118,38 +119,22 @@ the saved constraints. `explain_changes(db, group_id, user_id, options)` is the 
   `details_json`: the engine's summary, then
   "Compared with your current schedule, this plan adds nothing and drops Kestrel (Grove, 11:00-12:00)."
   The app shows `explanation` under "Why this plan?".
-- If an artist the member required (`required_artist`) is missing from their plan, no options are returned: it raises 422
-  with the engine's own reasons, e.g.
-  "Your request cannot be met: Misses must-see Echo (Canopy, 09:00-10:00) to see Nova instead."
-  The member can delete or change that constraint and generate again.
-
-It is called from the generate route with two lines in `backend/scheduling.py` (Agent 4's file):
-
-```python
-from .ai_explain import explain_changes
-...
-    options = generate_schedule_options(str(group_id), db=db)
-    options = explain_changes(db, group_id, user["id"], options)   # added
-    store_options(db, options)
-```
-
-Repeating the flow refines the schedule: saved constraints add up, and each new set of options is compared with the
-schedule that is applied at that moment.
+- Required artists are checked in the optimizer's final feasibility validator. Generation reports any
+  hard conflicts through structured diagnostics before the explanation helper is called.
 
 ## Limitations
 
 - Multi-day festivals: a clock time always means the first day with sets.
 - Any group member can add or delete any constraint of the group; the app only offers "whole group" to the organizer.
-- Parameter values are not validated, and performance ids that are not on the group's lineup are ignored by explain-conflict.
+- The engine validates hard requirements during generation. Conflict explanation ignores performance IDs outside the group lineup.
 - No walking-time data in the schema: a stage change is reported with the gap in minutes, not judged against a walking time.
-  Recommendations use the engine's fixed 10-minute walk between stages; the app's own walking allowance is not sent to the backend.
+  Conflict recommendations use the 10-minute default. Schedule generation can supply a walking allowance.
 - A recommendation only looks at the two sets in conflict, not at the rest of the user's plan.
 - `explain_changes` compares with the applied schedule only. Before any option has been applied every set is listed as added.
-  Only a missing required artist counts as a request that cannot be met; other constraints show up as changes.
   It explains the plan of the member who generates the options, not the other members' plans.
 - The coordinator only sees the tradeoffs of one option, and "better" only means fewer tradeoffs: an adjusted plan can score
   lower on other measures (time with friends, total preference points).
-- The engine walks 10 minutes between stages, so a `max_walking_time` below 10 keeps a member at one stage.
+- A `max_walking_time` below the configured stage-to-stage walking duration blocks transitions during a festival day.
 - `suggest-schedules` makes up to 4 LLM calls (the parser, its one retry, and one coordinator call per round); the app waits 30 seconds.
 - Self-correction is one retry. The retry is also used when the user really named an artist the festival does not have.
 - The LLM path is tested with a mocked provider only.

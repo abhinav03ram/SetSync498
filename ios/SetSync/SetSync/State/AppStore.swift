@@ -24,10 +24,20 @@ final class AppStore {
     var meetupProposals: [MeetupChangeProposal] = []
     var constraints: [SchedulingConstraint] = []
     var options: [ScheduleOption] = []
-    var optionsGeneratedForGroupID: String?
-    var optionsGeneratedForScheduleID: String?
-    var optionsGeneratedForRevision: Int?
-    var optionsGeneratedForMyPreferencesFingerprint: String?
+    private(set) var optionDiagnostics: [ScheduleDiagnostic] = []
+    private(set) var optionObjective: ScheduleObjective?
+    var walkingMinutes = UserDefaults.standard.object(forKey: "walkingMinutes") as? Int ?? 15 {
+        didSet { UserDefaults.standard.set(walkingMinutes, forKey: "walkingMinutes") }
+    }
+    private struct OptionsContext: Equatable {
+        let groupID: String?
+        var scheduleID: String?
+        var revision: Int?
+        let ownPreferences: String
+        let walkingMinutes: Int
+        let inputs: [[String]]
+    }
+    private var optionsContext: OptionsContext?
     var artistNames: [String: String] = [:]
     var stageNames: [String: String] = [:]
     var userNames: [String: String] = [:]
@@ -77,6 +87,28 @@ final class AppStore {
             .map { "\($0.artistId)=\($0.priority)" }
             .joined(separator: ";")
     }
+    var preferencesChangedSinceGeneration: Bool {
+        guard let optionsContext, optionsContext.groupID == selectedGroupID else { return false }
+        return optionsContext.ownPreferences != myPreferencesFingerprint
+    }
+    var optionsAreStale: Bool {
+        guard let optionsContext else { return false }
+        return optionsContext != currentOptionsContext
+    }
+    private var currentOptionsContext: OptionsContext {
+        OptionsContext(
+            groupID: selectedGroupID, scheduleID: activeSchedule?.id, revision: activeSchedule?.revision,
+            ownPreferences: myPreferencesFingerprint, walkingMinutes: walkingMinutes, inputs: schedulingInputs
+        )
+    }
+    private var schedulingInputs: [[String]] {
+        [
+            members.map(\.userId).sorted(),
+            preferences.map { "\($0.userId)=\($0.artistId)=\($0.priority)" }.sorted(),
+            constraints.map { "\($0.id)=\($0.userId ?? "")=\($0.type)=\($0.parametersJson)" }.sorted(),
+            performances.map { "\($0.id)=\($0.artistId)=\($0.stageId)=\($0.startTime)=\($0.endTime)" }.sorted()
+        ]
+    }
     var groupPath: String { "groups/\(selectedGroupID ?? "")" }
     func artist(_ id: String) -> String { artistNames[id] ?? performances.first(where: { $0.artistId == id })?.artistName ?? "Artist · \(id.shortID)" }
     func stage(_ id: String) -> String { stageNames[id] ?? stages.first(where: { $0.id == id })?.name ?? performances.first(where: { $0.stageId == id })?.stageName ?? "Stage · \(id.shortID)" }
@@ -112,7 +144,8 @@ final class AppStore {
     }
     func signOut() async {
         await repository.setToken(nil); authenticated = false
-        preferenceConfirmation = nil; user = nil; groups = []; festivals = []; members = []; performances = []; stages = []; preferences = []; schedules = []; personalItems = []; meetups = []; meetupProposals = []; invitations = []; sentInvitations = []; constraints = []; options = []; selectedGroupID = nil; browsingFestivalID = nil; errorMessage = nil; notice = nil; offline = false; savedAt = nil; savedMaps = []; savedCurrentMapID = nil; meetupReplies = [:]
+        clearSelection()
+        user = nil; groups = []; festivals = []; invitations = []; selectedGroupID = nil; browsingFestivalID = nil; errorMessage = nil; notice = nil; offline = false; savedAt = nil; savedMaps = []; savedCurrentMapID = nil
         if !isDemo { artistNames = [:]; stageNames = [:]; userNames = [:] }
         try? FileManager.default.removeItem(at: cacheURL)
     }
@@ -124,7 +157,10 @@ final class AppStore {
         async let ins: [Invitation] = repository.execute(APIRequest("invitations"))
         let (fetchedFestivals, fetchedGroups, fetchedInvitations) = try await (fs, gs, ins)
         user = me; festivals = fetchedFestivals; groups = fetchedGroups; invitations = fetchedInvitations
-        if !groups.contains(where: { $0.id == selectedGroupID }) { selectedGroupID = groups.first?.id }
+        if !groups.contains(where: { $0.id == selectedGroupID }) {
+            clearSelection()
+            selectedGroupID = groups.first?.id
+        }
         browsingFestivalID = group?.festivalId ?? festivals.first?.id
         try await loadSelection()
     }
@@ -133,7 +169,16 @@ final class AppStore {
         // Never show a previous group's private plan under the new group title.
         clearSelection(); try await loadSelection()
     }
-    private func clearSelection() { preferenceConfirmation = nil; performances = []; stages = []; members = []; preferences = []; schedules = []; personalItems = []; meetups = []; meetupProposals = []; constraints = []; options = []; sentInvitations = []; meetupReplies = [:] }
+    private func clearSelection() {
+        preferenceConfirmation = nil; performances = []; stages = []; members = []; preferences = []; schedules = []; personalItems = []; meetups = []; meetupProposals = []; constraints = []; sentInvitations = []; meetupReplies = [:]
+        clearOptionResults()
+    }
+    private func clearOptionResults() {
+        options = []
+        optionDiagnostics = []
+        optionObjective = nil
+        optionsContext = nil
+    }
     func loadSelection() async throws {
         guard let groupID = selectedGroupID else {
             // Browsing without a group: only the published lineup exists.
@@ -150,12 +195,19 @@ final class AppStore {
         async let ss = repository.schedules(groupID: selectedGroupID!)
         async let personal: [ScheduleItem] = repository.execute(APIRequest(path + "/personal-schedule"))
         async let meets: [Meetup] = repository.execute(APIRequest(path + "/meetups"))
-        async let savedOptions: [ScheduleOption] = repository.execute(APIRequest(path + "/schedule-options"))
+        async let savedOptions: ScheduleGenerationResponse = repository.execute(
+            APIRequest(path + "/schedule-options", query: ["include_diagnostics": "true"])
+        )
         async let proposals: [MeetupChangeProposal] = repository.execute(APIRequest(path + "/meetup-proposals"))
         async let inputs: [SchedulingConstraint] = repository.execute(APIRequest(path + "/constraints"))
         let result = try await (ms, ps, ss, personal, meets, inputs, savedOptions, proposals)
         meetupReplies = currentReplies(for: result.4)
-        members = result.0; preferences = result.1; schedules = result.2; personalItems = result.3; meetups = result.4; constraints = result.5; options = result.6; meetupProposals = result.7
+        let storedGeneration = result.6
+        let diagnostics = storedGeneration.diagnostics ?? []
+        let loadedDifferentResult = options.map(\.id) != storedGeneration.options.map(\.id) || optionDiagnostics != diagnostics
+        members = result.0; preferences = result.1; schedules = result.2; personalItems = result.3; meetups = result.4; constraints = result.5; meetupProposals = result.7
+        options = storedGeneration.options
+        optionDiagnostics = diagnostics
         if let active = activeSchedule {
             let detail: Schedule = try await repository.execute(APIRequest(path + "/schedules/" + active.id))
             if let index = schedules.firstIndex(where: { $0.id == detail.id }) {
@@ -164,6 +216,10 @@ final class AppStore {
                     schedules[index].items = details(applied).items
                 }
             }
+        }
+        if loadedDifferentResult && (!options.isEmpty || !optionDiagnostics.isEmpty) {
+            optionObjective = nil
+            optionsContext = currentOptionsContext
         }
     }
     func createGroup(name: String, festivalID: String) async throws {
@@ -263,23 +319,37 @@ final class AppStore {
         artistNames[artist.id] = artist.name
         return artist
     }
-    func generate(aiText: String? = nil) async throws {
+    func generate(aiText: String? = nil, objective: ScheduleObjective? = nil) async throws {
         try requireOnline()
-        let generatedGroupID = selectedGroupID
-        let generatedScheduleID = activeSchedule?.id
-        let generatedRevision = activeSchedule?.revision
-        let generatedPreferencesFingerprint = myPreferencesFingerprint
-        let request = try aiText.map { try APIRequest.write(groupPath + "/ai/suggest-schedules", NaturalLanguageRequest(text: $0)) } ?? APIRequest(groupPath + "/schedule-options/generate", method: "POST")
+        guard let groupID = selectedGroupID else { throw APIError(code: "group", message: "Choose a group before generating schedules.") }
+        let context = currentOptionsContext
+        let request: APIRequest
+        if let aiText {
+            request = try .write(groupPath + "/ai/suggest-schedules", NaturalLanguageRequest(text: aiText, walkingMinutes: context.walkingMinutes))
+        } else {
+            request = try .write(groupPath + "/schedule-options/generate",
+                                 ScheduleGenerationRequest(objective: objective, walkingMinutes: context.walkingMinutes))
+        }
         let result: ScheduleGenerationResponse = try await repository.execute(request)
+        guard selectedGroupID == groupID, !offline else { throw CancellationError() }
         options = result.options
-        optionsGeneratedForGroupID = generatedGroupID
-        optionsGeneratedForScheduleID = generatedScheduleID
-        optionsGeneratedForRevision = generatedRevision
-        optionsGeneratedForMyPreferencesFingerprint = generatedPreferencesFingerprint
+        optionDiagnostics = result.diagnostics ?? []
+        optionObjective = objective
+        optionsContext = context
+        if context == currentOptionsContext { preferenceConfirmation = nil }
     }
     func apply(_ option: ScheduleOption) async throws {
         try requireOnline()
-        let _: Schedule = try await repository.execute(APIRequest(groupPath + "/schedule-options/\(option.id)/apply", method: "POST"))
+        guard !optionsAreStale else {
+            throw APIError(code: "409", message: "Planning inputs changed. Regenerate options before applying a plan.")
+        }
+        let context = optionsContext
+        let applied: Schedule = try await repository.execute(APIRequest(groupPath + "/schedule-options/\(option.id)/apply", method: "POST"))
+        guard selectedGroupID == applied.groupId, !offline else { throw CancellationError() }
+        if optionsContext == context {
+            optionsContext?.scheduleID = applied.id
+            optionsContext?.revision = applied.revision
+        }
         try await loadSelection(); scope = .group; notice = "Applied to the group plan"
     }
     func createSchedule(name: String) async throws {
@@ -540,6 +610,7 @@ final class AppStore {
             throw APIError(code: "snapshot_owner", message: "This saved copy belongs to a different account.")
         }
         savedMaps = s.maps ?? []
+        clearOptionResults()
         savedCurrentMapID = s.currentMapID
         browsingFestivalID = s.browsingFestivalID
         meetupReplies = s.meetupReplies ?? [:]

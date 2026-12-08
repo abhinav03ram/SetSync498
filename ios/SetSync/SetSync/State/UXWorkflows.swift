@@ -20,7 +20,7 @@ final class ReviewedRequestWorkflow {
     private var savedIDs: [String] = []
     private(set) var generated = false
     var started: Bool { submitted != nil }
-    func generate(store: AppStore, inputs: [ConstraintCreateRequest]) async throws {
+    func generate(store: AppStore, inputs: [ConstraintCreateRequest], objective: ScheduleObjective? = nil) async throws {
         try store.requireOnline()
         if submitted == nil {
             guard !inputs.isEmpty, let selected = store.selectedGroupID else { throw APIError(code: "request", message: "Review a request for your group first.") }
@@ -33,7 +33,7 @@ final class ReviewedRequestWorkflow {
             if let saved = store.constraints.last { savedIDs.append(saved.id) }
             savedCount += 1
         }
-        try await store.generate()
+        try await store.generate(objective: objective)
         generated = true
         store.notice = nil
     }

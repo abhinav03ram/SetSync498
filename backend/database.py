@@ -28,6 +28,12 @@ def migrate(db):
         db.execute("ALTER TABLE festivals ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'")
     if "created_by" not in festival_columns:
         db.execute("ALTER TABLE festivals ADD COLUMN created_by TEXT REFERENCES users(id)")
+    batch_columns = {row["name"] for row in db.execute("PRAGMA table_info(schedule_option_batches)")}
+    if "diagnostics" not in batch_columns:
+        db.execute(
+            "ALTER TABLE schedule_option_batches ADD COLUMN diagnostics TEXT NOT NULL "
+            "DEFAULT '[]' CHECK(json_valid(diagnostics))"
+        )
     for table, additions in (
         ("meetups", ("marker", "title")),
         ("meetup_change_proposals", ("original_marker", "proposed_marker")),

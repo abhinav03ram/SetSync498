@@ -82,6 +82,9 @@ final class SetSyncTests: XCTestCase {
         XCTAssertFalse(store.details(first).items.isEmpty)
         try await store.apply(first)
         XCTAssertNotEqual(store.activeSchedule?.id, original)
+        XCTAssertFalse(store.optionsAreStale)
+        try await store.loadSelection()
+        XCTAssertFalse(store.optionsAreStale)
     }
     @MainActor func testGroupSelectionDoesNotLeakPreviousGroupItems() async throws {
         let store = AppStore(repository: MockRepository()); await store.start()

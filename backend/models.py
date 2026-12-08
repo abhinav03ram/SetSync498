@@ -127,6 +127,16 @@ class ScheduleOption(Model):
     score: float
     details_json: str
 
+class ScheduleDiagnostic(Model):
+    code: str
+    message: str
+    user_id: str | None = None
+    performance_id: str | None = None
+    artist_id: str | None = None
+    start: AwareDatetime | None = None
+    end: AwareDatetime | None = None
+    duration_minutes: float | None = None
+
 class ScheduleItem(Model):
     id: UUID
     schedule_id: UUID

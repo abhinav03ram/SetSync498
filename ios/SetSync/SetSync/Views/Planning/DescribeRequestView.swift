@@ -36,6 +36,7 @@ struct ConstraintReviewView: View {
     var onApplied: () -> Void = {}
     @State private var workflow = ReviewedRequestWorkflow()
     @State private var showOptions = false
+    @State private var objective: ScheduleObjective?
     struct ConstraintDraft: Identifiable {
         var id = UUID(); var type: String; var parameters: String
     }
@@ -51,10 +52,11 @@ struct ConstraintReviewView: View {
                 }.disabled(workflow.started)
             }
             if !valid && !workflow.started { Text("Review the fields before generating options.").font(.caption).foregroundStyle(.secondary) }
+            ScheduleObjectivePicker(selection: $objective)
             PrimaryButton(title: workflow.started && !workflow.generated ? "Retry generating options" : "Generate options", symbol: "sparkles", enabled: store.writable && (workflow.started || valid)) {
                 Task {
                     let inputs = edits.map { ConstraintCreateRequest(userId: appliesToGroup ? nil : store.user?.id, type: $0.type, parametersJson: $0.parameters) }
-                    if await store.perform({ try await workflow.generate(store: store, inputs: inputs) }) { showOptions = true }
+                    if await store.perform({ try await workflow.generate(store: store, inputs: inputs, objective: objective) }) { showOptions = true }
                 }
             }
             if workflow.started { Button("Edit reviewed inputs") { Task { await store.perform { try await workflow.editInputs(store: store) } } }.disabled(!store.writable) }
@@ -69,17 +71,18 @@ struct PlanningInputsView: View {
     @State private var describe = false
     @State private var options = false
     @State private var deleting: SchedulingConstraint?
-    @AppStorage("walkingMinutes") private var walkMinutes = 15
     @State private var maximumWalk = 20
     @State private var suggestion = ""
+    @State private var objective: ScheduleObjective?
     var body: some View {
+        @Bindable var store = store
         Screen {
             Text("Used to generate plan options").foregroundStyle(.secondary)
             Card {
                 ActionRow(title: "Preferences included", subtitle: "\(Set(store.preferences.map(\.userId)).count) of \(store.members.count) members", symbol: "person.3")
                 Divider()
-                Stepper("Walking allowance: \(walkMinutes) min", value: $walkMinutes, in: 5...60, step: 5)
-                Text("Used for timing warnings on your personal plan. Estimates only; check the official festival map.").font(.caption).foregroundStyle(.secondary)
+                Stepper("Estimated walk between stages: \(store.walkingMinutes) min", value: $store.walkingMinutes, in: 5...60, step: 5)
+                Text("Used to generate group options and flag timing issues in your personal plan. Check the official festival map for actual walking times.").font(.caption).foregroundStyle(.secondary)
                 Stepper("Maximum acceptable walk: \(maximumWalk) min", value: $maximumWalk, in: 5...60, step: 5)
                 Button("Save maximum walking preference") { Task { await store.perform { try await store.saveConstraints([ConstraintCreateRequest(userId: store.user?.id, type: "max_walking_time", parametersJson: "{\"max_minutes\":\(maximumWalk)}")]) } } }.disabled(!store.writable)
             }
@@ -92,7 +95,10 @@ struct PlanningInputsView: View {
                     ConstraintSummary(parameters: input.parametersJson)
                 }
             }
-            PrimaryButton(title: "Generate options", symbol: "sparkles", enabled: store.writable && store.group != nil) { Task { if await store.perform({ try await store.generate() }) { options = true } } }
+            ScheduleObjectivePicker(selection: $objective)
+            PrimaryButton(title: "Generate options", symbol: "sparkles", enabled: store.writable && store.group != nil) {
+                Task { if await store.perform({ try await store.generate(objective: objective) }) { options = true } }
+            }
             Card {
                 Eyebrow("AI recommendations")
                 TextField("What should the recommendations favor?", text: $suggestion, axis: .vertical).lineLimit(2...4)
@@ -105,5 +111,18 @@ struct PlanningInputsView: View {
             .confirmationDialog("Delete this planning input?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
                 Button("Delete input", role: .destructive) { if let deleting { Task { await store.perform { try await store.deleteConstraint(deleting) }; self.deleting = nil } } }
             } message: { Text("Your current plan stays unchanged.") }
+    }
+}
+
+struct ScheduleObjectivePicker: View {
+    @Binding var selection: ScheduleObjective?
+
+    var body: some View {
+        Picker("Optimization objective", selection: $selection) {
+            Text("Compare strategies").tag(nil as ScheduleObjective?)
+            ForEach(ScheduleObjective.allCases, id: \.self) { objective in
+                Text(objective.title).tag(Optional(objective))
+            }
+        }
     }
 }
