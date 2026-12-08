@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict, AwareDatetime
+from pydantic import BaseModel, ConfigDict, AwareDatetime, Field, field_validator
 from uuid import UUID
 from datetime import date
 from typing import Literal
@@ -19,6 +19,14 @@ class Festival(Model):
     start_date: date | None = None
     end_date: date | None = None
     timezone: str = "UTC"
+    created_by: UUID | None = None
+
+class FestivalMapMetadata(Model):
+    id: UUID
+    festival_id: UUID
+    content_type: Literal["image/jpeg", "image/png"]
+    created_at: AwareDatetime
+
 
 class Stage(Model):
     id: UUID
@@ -125,7 +133,20 @@ class SchedulingConstraint(Model):
     type: str
     parameters_json: str
 
+class MapMarker(Model):
+    map_id: UUID
+    x: float = Field(ge=0, le=1, allow_inf_nan=False, strict=True)
+    y: float = Field(ge=0, le=1, allow_inf_nan=False, strict=True)
+
+
+def decode_marker(value):
+    return MapMarker.model_validate_json(value) if isinstance(value, str) else value
+
+
 class Meetup(Model):
+    title: str | None = None
+    marker: MapMarker | None = None
+    _decode_marker = field_validator("marker", mode="before")(decode_marker)
     id: UUID
     group_id: UUID
     location: str
@@ -146,6 +167,9 @@ class MeetupProposalVote(Model):
     responded_at: AwareDatetime | None = None
 
 class MeetupChangeProposal(Model):
+    original_marker: MapMarker | None = None
+    proposed_marker: MapMarker | None = None
+    _decode_markers = field_validator("original_marker", "proposed_marker", mode="before")(decode_marker)
     id: UUID
     group_id: UUID
     meetup_id: UUID

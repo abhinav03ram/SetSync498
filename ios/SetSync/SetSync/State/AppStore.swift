@@ -33,6 +33,8 @@ final class AppStore {
     var busy = false
     var offline = false
     var savedAt: Date?
+    private var savedMaps: [FestivalMap] = []
+    private var savedCurrentMapID: String?
     var scope = PlanScope.group
     var tab = 0
     var sheetIDs: [UUID] = []
@@ -99,7 +101,7 @@ final class AppStore {
     }
     func signOut() async {
         await repository.setToken(nil); authenticated = false
-        preferenceConfirmation = nil; user = nil; groups = []; festivals = []; members = []; performances = []; stages = []; preferences = []; schedules = []; personalItems = []; meetups = []; meetupProposals = []; invitations = []; sentInvitations = []; constraints = []; options = []; selectedGroupID = nil; browsingFestivalID = nil; errorMessage = nil; notice = nil; offline = false; savedAt = nil; meetupReplies = [:]
+        preferenceConfirmation = nil; user = nil; groups = []; festivals = []; members = []; performances = []; stages = []; preferences = []; schedules = []; personalItems = []; meetups = []; meetupProposals = []; invitations = []; sentInvitations = []; constraints = []; options = []; selectedGroupID = nil; browsingFestivalID = nil; errorMessage = nil; notice = nil; offline = false; savedAt = nil; savedMaps = []; savedCurrentMapID = nil; meetupReplies = [:]
         if !isDemo { artistNames = [:]; stageNames = [:]; userNames = [:] }
         try? FileManager.default.removeItem(at: cacheURL)
     }
@@ -141,6 +143,7 @@ final class AppStore {
         async let proposals: [MeetupChangeProposal] = repository.execute(APIRequest(path + "/meetup-proposals"))
         async let inputs: [SchedulingConstraint] = repository.execute(APIRequest(path + "/constraints"))
         let result = try await (ms, ps, ss, personal, meets, inputs, savedOptions, proposals)
+        meetupReplies = currentReplies(for: result.4)
         members = result.0; preferences = result.1; schedules = result.2; personalItems = result.3; meetups = result.4; constraints = result.5; options = result.6; meetupProposals = result.7
         if let active = activeSchedule {
             let detail: Schedule = try await repository.execute(APIRequest(path + "/schedules/" + active.id))
@@ -309,16 +312,17 @@ final class AppStore {
     func deleteConstraint(_ constraint: SchedulingConstraint) async throws {
         try requireOnline(); let _: EmptyResponse = try await repository.execute(APIRequest(groupPath + "/constraints/" + constraint.id, method: "DELETE")); constraints.removeAll { $0.id == constraint.id }
     }
-    func saveMeetup(existing: Meetup?, location: String, date: Date) async throws {
+    func saveMeetup(existing: Meetup?, location: String, date: Date, title: String? = nil,
+                    marker: MapMarker? = nil, changesMarker: Bool = false) async throws {
         try requireOnline()
         let result: Meetup
         if let existing {
-            let proposal: MeetupChangeProposal = try await repository.execute(try .write(groupPath + "/meetups/\(existing.id)/proposals", MeetupProposalCreateRequest(location: location, meetupTime: FestivalClock.iso(date))))
+            let proposal: MeetupChangeProposal = try await repository.execute(try .write(groupPath + "/meetups/\(existing.id)/proposals", MeetupProposalCreateRequest(location: location, meetupTime: FestivalClock.iso(date), marker: marker, changesMarker: changesMarker)))
             meetupProposals.removeAll { $0.id == proposal.id }; meetupProposals.append(proposal)
             if proposal.status == "accepted" { try await refreshMeetupState() }
             notice = proposal.status == "accepted" ? "Everyone accepted. Meetup updated." : "Change proposed. The current meetup stays in place until everyone accepts."
         } else {
-            result = try await repository.execute(try .write(groupPath + "/meetups", MeetupCreateRequest(location: location, meetupTime: FestivalClock.iso(date))))
+            result = try await repository.execute(try .write(groupPath + "/meetups", MeetupCreateRequest(marker: marker, title: title, location: location, meetupTime: FestivalClock.iso(date))))
             meetups.append(result); notice = "Meetup shared with the group"
         }
     }
@@ -327,7 +331,16 @@ final class AppStore {
         async let proposed: [MeetupChangeProposal] = repository.execute(APIRequest(groupPath + "/meetup-proposals"))
         async let current: [Meetup] = repository.execute(APIRequest(groupPath + "/meetups"))
         let (proposals, meetups) = try await (proposed, current)
+        meetupReplies = currentReplies(for: meetups)
         self.meetupProposals = proposals; self.meetups = meetups
+    }
+    private func currentReplies(for updated: [Meetup]) -> [String: String] {
+        let previous = Dictionary(uniqueKeysWithValues: meetups.map { ($0.id, $0) })
+        return updated.reduce(into: [:]) { replies, meetup in
+            guard let old = previous[meetup.id], old.location == meetup.location,
+                  old.meetupTime == meetup.meetupTime, old.marker == meetup.marker, meetup.status == "planned" else { return }
+            replies[meetup.id] = meetupReplies[meetup.id]
+        }
     }
     func respondToProposal(_ proposal: MeetupChangeProposal, accept: Bool, note: String? = nil) async throws {
         try requireOnline()
@@ -343,16 +356,104 @@ final class AppStore {
         let _: MeetupResponse = try await repository.execute(try .write(groupPath + "/meetups/\(meetup.id)/respond", MeetupResponseRequest(response: response)))
         meetupReplies[meetup.id] = response; notice = "Your reply was saved"
     }
-    func saveOffline() throws {
-        guard let user else { return }
-        let snapshot = SavedFestival(savedAt: Date(), user: user, festivals: festivals, groups: groups, selectedGroupID: selectedGroupID, performances: performances, preferences: preferences, members: members, schedules: schedules, personalItems: personalItems, meetups: meetups, meetupProposals: meetupProposals, artistNames: artistNames, stageNames: stageNames, userNames: userNames)
-        try FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(snapshot).write(to: cacheURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        var url = cacheURL; var values = URLResourceValues(); values.isExcludedFromBackup = true; try url.setResourceValues(values)
-        savedAt = snapshot.savedAt; notice = "Plan and lineup saved on this phone"
+    func festivalMap(festivalID: String, revision: String? = nil) async throws -> FestivalMap? {
+        if offline {
+            guard let id = revision ?? savedCurrentMapID else { return nil }
+            guard let map = savedMaps.first(where: { $0.festivalId == festivalID && $0.id == id }) else {
+                throw APIError(code: "saved_map_missing", message: "This image is missing from the saved schedule.")
+            }
+            return map
+        }
+        return try await repository.festivalMap(festivalID: festivalID, revision: revision)
     }
+
+    func uploadFestivalMap(festivalID: String, upload: MapImageUpload) async throws {
+        try requireOnline()
+        try await repository.uploadFestivalMap(festivalID: festivalID, upload: upload)
+    }
+
+    func saveOffline() async throws {
+        try requireOnline()
+        guard let user else { return }
+        let groupID = selectedGroupID
+        let festivalID = festival?.id
+        let path = groupPath
+        var currentMapID: String?
+        var maps: [FestivalMap] = []
+        var savedMeetups = meetups
+        var mapError: Error?
+        do {
+            if groupID != nil {
+                savedMeetups = try await repository.execute(APIRequest(path + "/meetups"))
+            }
+            if let festivalID {
+                let current = try await repository.festivalMap(festivalID: festivalID, revision: nil)
+                currentMapID = current?.id
+                maps = try await mapsForSnapshot(festivalID: festivalID, current: current, meetups: savedMeetups)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as APIError where error.code == "401" || error.code == "403" {
+            throw error
+        } catch {
+            mapError = error
+            currentMapID = nil
+        }
+        guard self.user?.id == user.id, selectedGroupID == groupID, festival?.id == festivalID, !offline else {
+            throw APIError(code: "snapshot_selection", message: "Your festival selection changed. Save again from the current plan.")
+        }
+
+        if let mapError,
+           let previous = try? JSONDecoder().decode(SavedFestival.self, from: Data(contentsOf: cacheURL)),
+           previous.user.id == user.id, previous.maps?.contains(where: { $0.decodedImage() != nil }) == true {
+            throw APIError(code: "offline_map", message: "Couldn’t update the saved map. Your previous saved copy is still available. \(mapError.localizedDescription)")
+        }
+
+        let snapshot = SavedFestival(savedAt: Date(), user: user, festivals: festivals, groups: groups,
+                                     selectedGroupID: groupID, performances: performances, preferences: preferences,
+                                     members: members, schedules: schedules, personalItems: personalItems, meetups: savedMeetups,
+                                     meetupProposals: meetupProposals, browsingFestivalID: festivalID,
+                                     currentMapID: currentMapID, maps: maps,
+                                     meetupReplies: currentReplies(for: savedMeetups), artistNames: artistNames, stageNames: stageNames, userNames: userNames)
+        try FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(snapshot)
+        try data.write(to: cacheURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        guard try Data(contentsOf: cacheURL) == data else {
+            throw APIError(code: "snapshot_write", message: "The saved copy could not be verified.")
+        }
+        var url = cacheURL
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+        savedAt = snapshot.savedAt
+        if let mapError {
+            notice = "Plan saved. Offline map unavailable. \(mapError.localizedDescription)"
+        } else {
+            notice = maps.isEmpty ? "Plan and lineup saved. No festival map was uploaded." : "Plan, reunion map and meetup locations saved on this phone."
+        }
+    }
+
+    private func mapsForSnapshot(festivalID: String, current: FestivalMap?, meetups: [Meetup]) async throws -> [FestivalMap] {
+        var maps = current.map { [$0] } ?? []
+        let revisions = Set(meetups.filter { $0.status != "cancelled" }.compactMap { $0.marker?.mapId })
+        for revision in revisions.sorted() where revision != current?.id {
+            guard let map = try await repository.festivalMap(festivalID: festivalID, revision: revision) else {
+                throw APIError(code: "map_revision", message: "A meetup’s map revision is unavailable.")
+            }
+            maps.append(map)
+        }
+        return maps
+    }
+
     func openSavedCopy() throws {
         let s = try JSONDecoder().decode(SavedFestival.self, from: Data(contentsOf: cacheURL))
+        guard user == nil || user?.id == s.user.id else {
+            throw APIError(code: "snapshot_owner", message: "This saved copy belongs to a different account.")
+        }
+        savedMaps = s.maps ?? []
+        savedCurrentMapID = s.currentMapID
+        browsingFestivalID = s.browsingFestivalID
+        meetupReplies = s.meetupReplies ?? [:]
         user = s.user; festivals = s.festivals; groups = s.groups; selectedGroupID = s.selectedGroupID; performances = s.performances; preferences = s.preferences; members = s.members; schedules = s.schedules; personalItems = s.personalItems; meetups = s.meetups; meetupProposals = s.meetupProposals ?? []; artistNames = s.artistNames; stageNames = s.stageNames; userNames = s.userNames; savedAt = s.savedAt; offline = true; errorMessage = nil
     }
     func observeConnectivity() {

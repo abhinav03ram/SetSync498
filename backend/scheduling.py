@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from .dependencies import get_db, require_creator, require_member
 from .schemas import *
+from .festival_maps import current_map_id, validate_marker
 from .scheduling_engine import (  # noqa: F401  (re-exported for Agent 5)
     DEFAULT_WALK_MINUTES,
     ITEM_TYPES,
@@ -390,9 +391,16 @@ def load_meetup(db, group_id, meetup_id):
 @router.post("/groups/{group_id}/meetups", response_model=Meetup)
 def create_meetup(group_id: UUID, body: MeetupCreateRequest, user=Depends(require_member), db=Depends(get_db)):
     load_group(db, group_id)
+    db.execute("BEGIN IMMEDIATE")
+    marker = validate_marker(db, group_id, body.marker)
     meetup_id = str(uuid4())
-    db.execute("INSERT INTO meetups (id, group_id, location, meetup_time, created_by, status) VALUES (?,?,?,?,?, 'planned')",
-               (meetup_id, str(group_id), clean_text(body.location, "location"), iso(body.meetup_time), str(user["id"])))
+    title = clean_text(body.title, "title") if body.title is not None else None
+    db.execute(
+        """INSERT INTO meetups (id, group_id, location, meetup_time, created_by, marker, title, status)
+           VALUES (?,?,?,?,?,?,?, 'planned')""",
+        (meetup_id, str(group_id), clean_text(body.location, "location"), iso(body.meetup_time),
+         str(user["id"]), marker, title),
+    )
     return Meetup.model_validate(dict(load_meetup(db, group_id, meetup_id)))
 
 
@@ -454,13 +462,23 @@ def proposal_view(db, group_id, proposal_id):
 def proposal_is_current(db, proposal, meetup):
     electorate = {r['user_id'] for r in db.execute('SELECT user_id FROM meetup_proposal_votes WHERE proposal_id=?', (proposal['id'],))}
     members = {r['user_id'] for r in db.execute('SELECT user_id FROM group_members WHERE group_id=?', (meetup['group_id'],))}
-    return (meetup['status'] == 'planned' and proposal['original_location'] == meetup['location']
-            and parse_time(proposal['original_meetup_time']) == parse_time(meetup['meetup_time']) and electorate == members)
+    original_marker = decode_marker(proposal['original_marker'])
+    proposed_marker = decode_marker(proposal['proposed_marker'])
+    if proposed_marker is not None and proposed_marker != original_marker:
+        if str(proposed_marker.map_id) != current_map_id(db, meetup['group_id']):
+            return False
+    return (
+        original_marker == decode_marker(meetup['marker'])
+        and meetup['status'] == 'planned'
+        and proposal['original_location'] == meetup['location']
+        and parse_time(proposal['original_meetup_time']) == parse_time(meetup['meetup_time'])
+        and electorate == members
+    )
 
 
 def apply_approved_proposal(db, proposal):
-    db.execute('UPDATE meetups SET location=?, meetup_time=? WHERE id=?',
-               (proposal['proposed_location'], proposal['proposed_meetup_time'], proposal['meetup_id']))
+    db.execute('UPDATE meetups SET location=?, meetup_time=?, marker=? WHERE id=?',
+               (proposal['proposed_location'], proposal['proposed_meetup_time'], proposal['proposed_marker'], proposal['meetup_id']))
     # Attendance confirmations refer to the old time/place, and need reconfirmation.
     db.execute('DELETE FROM meetup_responses WHERE meetup_id=?', (proposal['meetup_id'],))
     db.execute("UPDATE meetup_change_proposals SET status='accepted', resolved_at=? WHERE id=?", (now(), proposal['id']))
@@ -482,8 +500,10 @@ def propose_meetup_change(group_id: UUID, meetup_id: UUID, body: MeetupProposalC
         raise HTTPException(409, 'Only planned meetups can receive proposals')
     location = clean_text(body.location, 'location') if body.location is not None else meetup['location']
     time = iso(body.meetup_time) if body.meetup_time is not None else meetup['meetup_time']
-    if location == meetup['location'] and parse_time(time) == parse_time(meetup['meetup_time']):
-        raise HTTPException(422, 'Propose a different time or location')
+    marker = validate_marker(db, group_id, body.marker) if "marker" in body.model_fields_set else meetup['marker']
+    if (location == meetup['location'] and parse_time(time) == parse_time(meetup['meetup_time'])
+            and decode_marker(marker) == decode_marker(meetup['marker'])):
+        raise HTTPException(422, 'Propose a different time, location, or map pin')
     pending = db.execute("SELECT * FROM meetup_change_proposals WHERE meetup_id=? AND status='pending'", (str(meetup_id),)).fetchone()
     if pending:
         if proposal_is_current(db, pending, meetup):
@@ -491,9 +511,9 @@ def propose_meetup_change(group_id: UUID, meetup_id: UUID, body: MeetupProposalC
         db.execute("UPDATE meetup_change_proposals SET status='superseded', resolved_at=? WHERE id=?", (now(), pending['id']))
     proposal_id, created = str(uuid4()), now()
     db.execute('''INSERT INTO meetup_change_proposals
-        (id,meetup_id,proposed_by,original_location,original_meetup_time,proposed_location,proposed_meetup_time,status,created_at)
-        VALUES (?,?,?,?,?,?,?,'pending',?)''',
-        (proposal_id, str(meetup_id), str(user['id']), meetup['location'], meetup['meetup_time'], location, time, created))
+        (id,meetup_id,proposed_by,original_location,original_meetup_time,proposed_location,proposed_meetup_time,original_marker,proposed_marker,status,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,'pending',?)''',
+        (proposal_id, str(meetup_id), str(user['id']), meetup['location'], meetup['meetup_time'], location, time, meetup['marker'], marker, created))
     electorate = [r['user_id'] for r in db.execute('SELECT user_id FROM group_members WHERE group_id=?', (str(group_id),))]
     db.executemany('INSERT INTO meetup_proposal_votes VALUES (?,?,?,?,?)',
         [(proposal_id, member, 'accepted' if member == str(user['id']) else 'pending', None,
@@ -518,7 +538,7 @@ def respond_to_meetup_proposal(group_id: UUID, proposal_id: UUID, body: MeetupPr
         raise HTTPException(409, 'This proposal has already been resolved')
     meetup = load_meetup(db, group_id, proposal['meetup_id'])
     if not proposal_is_current(db, proposal, meetup):
-        raise HTTPException(409, 'Meetup or group membership changed. Create a new proposal.')
+        raise HTTPException(409, 'Meetup, group membership, or festival map changed. Create a new proposal.')
     if vote['response'] != 'pending':
         if vote['response'] == body.response:
             return view

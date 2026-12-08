@@ -89,3 +89,13 @@ CREATE TABLE IF NOT EXISTS spotify_imported_artists (
  artist_id TEXT NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
  PRIMARY KEY(user_id, artist_id)
 );
+
+CREATE TABLE IF NOT EXISTS festival_maps (
+    id TEXT PRIMARY KEY,
+    festival_id TEXT NOT NULL REFERENCES festivals(id) ON DELETE CASCADE,
+    image_data BLOB NOT NULL,
+    content_type TEXT NOT NULL,
+    uploaded_by TEXT NOT NULL REFERENCES users(id),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_festival_maps_festival ON festival_maps(festival_id);

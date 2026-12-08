@@ -6,16 +6,28 @@ struct ContentView: View {
         SwiftUI.Group {
             if store.user == nil { AuthView() }
             else {
-                TabView(selection: $store.tab) {
-                    NavigationStack { PlanView() }.tabItem { Label("Plan", systemImage: "calendar") }.tag(0)
-                    NavigationStack { LineupView() }.tabItem { Label("Lineup", systemImage: "music.mic") }.tag(1)
-                    NavigationStack { GroupView() }.tabItem { Label("Group", systemImage: "person.3") }.tag(2)
-                }
-                .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
                     if store.offline {
-                        HStack { Image(systemName: "wifi.slash"); Text(store.savedAt.map { "Saved copy · \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "No connection · unsaved session").font(.caption); Spacer(); Button("Reconnect") { Task { await store.perform { try await store.reconnect() } } }.font(.caption.bold()) }
-                            .padding(10).background(.yellow.opacity(0.18))
-                    } else if store.isDemo { Text("DEMO · Fictional festival data").font(.caption2.weight(.semibold)).tracking(1).frame(maxWidth: .infinity).padding(5).background(SetSyncStyle.accent.opacity(0.09)) }
+                        HStack {
+                            Label(store.savedAt.map { "Saved offline · \(FestivalClock.dateTime(FestivalClock.iso($0)))" }
+                                  ?? "No connection · unsaved session", systemImage: "wifi.slash")
+                                .font(.caption)
+                            Spacer()
+                            Button("Reconnect") { Task { await store.perform { try await store.reconnect() } } }
+                                .font(.caption.bold())
+                        }
+                        .padding(10)
+                        .background(.yellow.opacity(0.18))
+                    } else if store.isDemo {
+                        Text("DEMO · Fictional festival data")
+                            .font(.caption2.weight(.semibold)).tracking(1).frame(maxWidth: .infinity)
+                            .padding(5).background(SetSyncStyle.accent.opacity(0.09))
+                    }
+                    TabView(selection: $store.tab) {
+                        NavigationStack { PlanView() }.tabItem { Label("Plan", systemImage: "calendar") }.tag(0)
+                        NavigationStack { LineupView() }.tabItem { Label("Lineup", systemImage: "music.mic") }.tag(1)
+                        NavigationStack { GroupView() }.tabItem { Label("Group", systemImage: "person.3") }.tag(2)
+                    }
                 }
             }
         }

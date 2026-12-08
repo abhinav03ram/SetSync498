@@ -20,15 +20,17 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from starlette.concurrency import run_in_threadpool
 
 from . import config
 from .database import transaction
 from .dependencies import current_user, get_db, require_member
 from .lineup import visible
+from .festival_maps import MAX_MAP_BYTES, normalize_map
 from .schemas import (
     Artist, ArtistCreateRequest, ArtistPreference, ArtistPreferenceRequest, ExplanationResponse,
-    Festival, FestivalCreateRequest, Performance, PerformanceCreateRequest,
+    Festival, FestivalCreateRequest, FestivalMapMetadata, Performance, PerformanceCreateRequest,
     PerformanceUpdateRequest, SpotifyConnectResponse, SpotifyImportRequest, SpotifyConnectionStatus,
     Stage, StageCreateRequest, StageUpdateRequest,
 )
@@ -247,13 +249,67 @@ def create_festival(body: FestivalCreateRequest, user=Depends(current_user), db=
     if body.start_date and body.end_date and body.end_date < body.start_date:
         raise HTTPException(422, "end_date must not precede start_date")
     ident = str(uuid4())
-    db.execute("INSERT INTO festivals(id,name,location,start_date,end_date,timezone) VALUES (?,?,?,?,?,?)", (ident, body.name, body.location, body.start_date.isoformat() if body.start_date else None, body.end_date.isoformat() if body.end_date else None, body.timezone))
+    db.execute("INSERT INTO festivals(id,name,location,start_date,end_date,timezone,created_by) VALUES (?,?,?,?,?,?,?)", (ident, body.name, body.location, body.start_date.isoformat() if body.start_date else None, body.end_date.isoformat() if body.end_date else None, body.timezone, user["id"]))
     return _row(Festival, db.execute("SELECT * FROM festivals WHERE id=?", (ident,)).fetchone())
 
 
 @router.get("/festivals/{festival_id}", response_model=Festival)
 def get_festival(festival_id: UUID, user=Depends(current_user), db=Depends(get_db)):
     return _row(Festival, _festival(db, festival_id))
+
+
+MAP_IMAGE_CONTENT = {
+    media: {"schema": {"type": "string", "format": "binary"}}
+    for media in ("image/jpeg", "image/png")
+}
+
+
+@router.put(
+    "/festivals/{festival_id}/map",
+    response_model=FestivalMapMetadata,
+    openapi_extra={"requestBody": {"required": True, "content": MAP_IMAGE_CONTENT}},
+)
+async def upload_festival_map(festival_id: UUID, request: Request,
+                              user=Depends(current_user), db=Depends(get_db)):
+    if _festival(db, festival_id)["created_by"] != user["id"]:
+        raise HTTPException(403, "Only the festival creator can upload its map")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_MAP_BYTES:
+            raise HTTPException(413, "Festival maps must be 5 MB or smaller")
+        data.extend(chunk)
+    image, content_type = await run_in_threadpool(normalize_map, bytes(data))
+    ident = str(uuid4())
+    created = datetime.now(timezone.utc).isoformat()
+    db.execute(
+        """INSERT INTO festival_maps(id,festival_id,image_data,content_type,uploaded_by,created_at)
+           VALUES (?,?,?,?,?,?)""", (ident, str(festival_id), image, content_type, user["id"], created)
+    )
+    return {"id": ident, "festival_id": festival_id, "content_type": content_type, "created_at": created}
+
+
+@router.get(
+    "/festivals/{festival_id}/map",
+    response_class=Response,
+    responses={
+        200: {"content": MAP_IMAGE_CONTENT, "headers": {"X-Map-Id": {"schema": {"type": "string", "format": "uuid"}}}},
+        204: {"description": "The festival has no uploaded map"},
+    },
+)
+def get_festival_map(festival_id: UUID, revision: UUID | None = None,
+                     user=Depends(current_user), db=Depends(get_db)):
+    _festival(db, festival_id)
+    row = db.execute(
+        """SELECT id,image_data,content_type FROM festival_maps WHERE festival_id=?
+           AND (? IS NULL OR id=?) ORDER BY rowid DESC LIMIT 1""",
+        (str(festival_id), str(revision) if revision else None, str(revision) if revision else None)
+    ).fetchone()
+    if row is None:
+        if revision:
+            raise HTTPException(404, "Festival map revision not found")
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+    return Response(row["image_data"], media_type=row["content_type"],
+                    headers={"X-Map-Id": row["id"], "Cache-Control": "no-store"})
 
 
 @router.get("/festivals/{festival_id}/performances", response_model=list[Performance])

@@ -3327,6 +3327,152 @@
           }
         }
       }
+    },
+    "/api/v1/festivals/{festival_id}/map": {
+      "put": {
+        "tags": [
+          "festivals"
+        ],
+        "summary": "Upload Festival Map",
+        "operationId": "upload_festival_map_api_v1_festivals__festival_id__map_put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "festival_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Festival Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FestivalMapMetadata"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            },
+            "image/png": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "festivals"
+        ],
+        "summary": "Get Festival Map",
+        "operationId": "get_festival_map_api_v1_festivals__festival_id__map_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "festival_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Festival Id"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Revision"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "X-Map-Id": {
+                "schema": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "The festival has no uploaded map"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3595,6 +3741,18 @@
             "type": "string",
             "title": "Timezone",
             "default": "UTC"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
           }
         },
         "additionalProperties": false,
@@ -3891,6 +4049,27 @@
       },
       "Meetup": {
         "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "marker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MapMarker"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string",
             "format": "uuid",
@@ -3934,6 +4113,26 @@
       },
       "MeetupChangeProposal": {
         "properties": {
+          "original_marker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MapMarker"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proposed_marker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MapMarker"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string",
             "format": "uuid",
@@ -4036,6 +4235,29 @@
       },
       "MeetupCreateRequest": {
         "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "marker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MapMarker"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "location": {
             "type": "string",
             "title": "Location"
@@ -4056,6 +4278,16 @@
       },
       "MeetupProposalCreateRequest": {
         "properties": {
+          "marker": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MapMarker"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "location": {
             "anyOf": [
               {
@@ -5013,6 +5245,71 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "FestivalMapMetadata": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "festival_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Festival Id"
+          },
+          "content_type": {
+            "type": "string",
+            "enum": [
+              "image/jpeg",
+              "image/png"
+            ],
+            "title": "Content Type"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "festival_id",
+          "content_type",
+          "created_at"
+        ],
+        "title": "FestivalMapMetadata"
+      },
+      "MapMarker": {
+        "properties": {
+          "map_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Map Id"
+          },
+          "x": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "X"
+          },
+          "y": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Y"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "map_id",
+          "x",
+          "y"
+        ],
+        "title": "MapMarker"
       }
     },
     "securitySchemes": {

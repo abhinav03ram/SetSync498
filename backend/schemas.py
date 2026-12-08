@@ -98,6 +98,8 @@ class ParsedConstraintResponse(Model):
 class ScheduleGenerationResponse(Model):
     options: list[ScheduleOption]
 class MeetupCreateRequest(Model):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    marker: MapMarker | None = None
     location: str
     meetup_time: AwareDatetime
 class MeetupUpdateRequest(Model):
@@ -119,6 +121,7 @@ class APIError(Model):
     message: str
 
 class MeetupProposalCreateRequest(Model):
+    marker: MapMarker | None = None
     location: str | None = Field(default=None, min_length=1, max_length=500)
     meetup_time: AwareDatetime | None = None
 
