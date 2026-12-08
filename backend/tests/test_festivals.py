@@ -245,8 +245,9 @@ def test_spotify_pkce_callback_state_and_encrypted_token_storage(client, db_path
         assert access_token == "access-secret"
         if path == "/me/top/artists":
             return {"items": [{"id": "1234567890123456789012", "name": "Example Artist"}]}
-        assert path == "/artists/1234567890123456789012"
-        return {"id": "1234567890123456789012", "name": "Example Artist"}
+        assert path == "/artists"
+        assert params == {"ids": "1234567890123456789012"}
+        return {"artists": [{"id": "1234567890123456789012", "name": "Example Artist"}]}
 
     monkeypatch.setattr(festivals, "_spotify_api_get", api_get)
     top = client.get("/api/v1/spotify/artists")
