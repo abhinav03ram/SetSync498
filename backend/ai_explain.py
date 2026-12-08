@@ -55,12 +55,14 @@ def explain_conflicts(db, group_id, user_id, performance_ids):
 # ---------------------------------------------------------------- what a generated option changes
 
 def current_set_ids(db, group_id, user_id):
-    """Ids of the sets on the member's current schedule: the group's active schedule, shared sets plus their own."""
-    rows = db.execute(
-        "SELECT si.performance_id FROM schedule_items si JOIN schedules s ON s.id=si.schedule_id "
-        "WHERE s.group_id=? AND s.is_active=1 AND si.item_type='performance' AND (si.user_id IS NULL OR si.user_id=?)",
-        (str(group_id), user_id))
-    return [row["performance_id"] for row in rows]
+    """Return the effective plan used by the member, including an empty snapshot."""
+    from .scheduling import active_schedule, personal_items
+
+    schedule = active_schedule(db, group_id)
+    if schedule is None:
+        return []
+    return [str(item.performance_id) for item in personal_items(db, schedule["id"], user_id)
+            if item.item_type == "performance"]
 
 
 def member_plan(details, user_id):

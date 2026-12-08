@@ -131,17 +131,28 @@ struct MeetupDetailView: View {
                 Text("\(FestivalClock.day(meetup.meetupTime)) · \(FestivalClock.time(meetup.meetupTime))").font(.title3).foregroundStyle(.secondary)
                 Card {
                     Eyebrow("Your reply")
-                    Text(store.meetupReplies[meetup.id].map { "Saved reply: \($0 == "yes" ? "Going" : $0 == "no" ? "Can’t make it" : "Maybe")" } ?? "No reply sent from this session.").foregroundStyle(.secondary)
+                    let reply = store.meetupReplies[meetup.id] ?? meetup.myResponse
+                    Text(reply.map { "Saved reply: " + replyLabel($0) } ?? "You haven’t responded yet.")
+                        .foregroundStyle(.secondary)
                     HStack {
-                        Button("Going") { respond(meetup, "yes") }.buttonStyle(.borderedProminent)
-                        Button("Maybe") { respond(meetup, "maybe") }.buttonStyle(.bordered)
-                        Button("Can’t go") { respond(meetup, "no") }.buttonStyle(.bordered)
-                    }.disabled(!store.writable)
+                        replyButton("yes", meetup: meetup, selected: reply)
+                        replyButton("maybe", meetup: meetup, selected: reply)
+                        replyButton("no", meetup: meetup, selected: reply)
+                    }.disabled(!store.writable || meetup.status == "cancelled")
                 }
                 Card {
-                    Eyebrow("Shared with")
-                    ForEach(store.members, id: \.userId) { member in HStack { Text(store.person(member.userId)); Spacer(); if member.userId == meetup.createdBy { Text("Created").font(.caption).foregroundStyle(.secondary) } } }
-                    Text("The current API doesn’t return other members’ replies. Arrival is not tracked.").font(.caption).foregroundStyle(.secondary)
+                    Eyebrow("Group RSVPs")
+                    ForEach(store.members, id: \.userId) { member in
+                        HStack {
+                            Text(store.person(member.userId))
+                            Spacer()
+                            let reply = member.userId == store.user?.id
+                                ? store.meetupReplies[meetup.id] ?? meetup.myResponse
+                                : meetup.memberResponses?[member.userId]
+                            Text(replyLabel(reply, available: member.userId == store.user?.id || meetup.memberResponses != nil))
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 Card {
                     Label("Meeting point", systemImage: "mappin.and.ellipse").font(.headline)
@@ -157,8 +168,29 @@ struct MeetupDetailView: View {
                 Button("Propose a time or place change") { edit = true }.disabled(meetup.status != "planned" || !store.writable || store.meetupProposals.contains { $0.meetupId == meetup.id && $0.status == "pending" && $0.isCurrent })
             } else { EmptyState(symbol: "mappin.slash", title: "Meetup unavailable", message: "Refresh the group to get the latest meetups.") }
         }.navigationTitle("Meetup").navigationBarTitleDisplayMode(.inline)
+            .refreshable { if !store.offline { await store.perform { try await store.refresh() } } }
             .sheet(isPresented: $edit) { if let meetup { MeetupForm(existing: meetup) } }
     }
+    @ViewBuilder private func replyButton(_ response: String, meetup: Meetup, selected: String?) -> some View {
+        if selected == response {
+            Button(replyLabel(response)) { respond(meetup, response) }
+                .buttonStyle(.borderedProminent)
+                .tint(SetSyncStyle.accent)
+                .accessibilityAddTraits(.isSelected)
+        } else {
+            Button(replyLabel(response)) { respond(meetup, response) }.buttonStyle(.bordered)
+        }
+    }
+
+    private func replyLabel(_ response: String?, available: Bool = true) -> String {
+        switch response {
+        case "yes": "Going"
+        case "maybe": "Maybe"
+        case "no": "Can’t go"
+        default: available ? "No response" : "Reply unavailable"
+        }
+    }
+
     private func respond(_ meetup: Meetup, _ value: String) { Task { await store.perform { try await store.respond(meetup, response: value) } } }
 }
 struct MeetupProposalView: View {

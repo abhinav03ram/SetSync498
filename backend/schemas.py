@@ -67,12 +67,29 @@ class PersonalScheduleRequest(Model):
     schedule_id: UUID | None = None
     copied_item_ids: dict[UUID, UUID] = Field(default_factory=dict)
 
+class GroupAgendaItem(Model):
+    id: UUID
+    performance_id: UUID | None = None
+    item_type: Literal["performance", "break"]
+    start_time: AwareDatetime
+    end_time: AwareDatetime
+    break_name: str | None = None
+    break_location: str | None = None
+    marker: MapMarker | None = None
+
+class GroupAgendaRequest(Model):
+    expected_revision: int = Field(ge=0)
+    items: list[GroupAgendaItem]
+    allow_walking_conflicts: bool = False
+    walking_minutes: int | None = Field(default=None, ge=0, le=120)
+
 class RevisionItem(Model):
     item_type: str
     performance_id: UUID | None
     label: str
     stage: str | None
     location: str | None = None
+    marker: MapMarker | None = None
     start_time: AwareDatetime
     end_time: AwareDatetime
 
@@ -86,6 +103,10 @@ class PersonalScheduleRevision(Model):
     user_id: UUID
     saved_at: AwareDatetime
     changes: list[RevisionChange]
+
+class GroupScheduleRevision(PersonalScheduleRevision):
+    group_id: UUID
+
 class NaturalLanguageRequest(Model):
     text: str = Field(min_length=1, max_length=10000)
 class ConstraintCreateRequest(Model):

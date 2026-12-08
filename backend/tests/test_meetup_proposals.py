@@ -52,11 +52,11 @@ def test_reject_sams_change_keeps_original_and_attendance(api, db_path):
     api('POST', BASE + f"/meetups/{original['id']}/respond", json={'response': 'yes'})
     proposal = propose(api, original)
     assert proposal['status'] == 'pending'
-    assert current_meetup(api, original['id']) == original
+    assert current_meetup(api, original['id']) == {**original, 'my_response': 'yes', 'accepted_count': 1, 'member_responses': {original['created_by']: 'yes'}}
     rejected = reply(api, proposal, 1, 'rejected', note='Fountain is closer to Echo')
     assert rejected.status_code == 200, rejected.text
     assert rejected.json()['status'] == 'rejected'
-    assert current_meetup(api, original['id']) == original
+    assert current_meetup(api, original['id']) == {**original, 'my_response': 'yes', 'accepted_count': 1, 'member_responses': {original['created_by']: 'yes'}}
     assert next(v for v in rejected.json()['votes'] if v['user_id'] == uid(1))['note'] == 'Fountain is closer to Echo'
     with transaction(db_path) as db:
         assert db.execute('SELECT response FROM meetup_responses WHERE meetup_id=?', (original['id'],)).fetchone()[0] == 'yes'
@@ -73,11 +73,12 @@ def test_only_unanimous_acceptance_applies_change_and_resets_attendance(api, db_
     for user in (1,3):
         response = reply(api, proposal, user, 'accepted')
         assert response.json()['status'] == 'pending'
-        assert current_meetup(api, original['id']) == original
+        assert current_meetup(api, original['id']) == {**original, 'my_response': 'yes', 'accepted_count': 1, 'member_responses': {original['created_by']: 'yes'}}
     final = reply(api, proposal, 4, 'accepted')
     assert final.json()['status'] == 'accepted'
     changed = current_meetup(api, original['id'])
     assert changed['location'] == 'Main Entrance'
+    assert changed['my_response'] is None and changed['accepted_count'] == 0
     assert datetime.fromisoformat(changed['meetup_time']) == datetime.fromisoformat(NEW)
     with transaction(db_path) as db:
         assert db.execute('SELECT count(*) FROM meetup_responses WHERE meetup_id=?', (original['id'],)).fetchone()[0] == 0

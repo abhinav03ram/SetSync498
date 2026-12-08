@@ -222,6 +222,14 @@ def _check_performance(db, group, artist_id, stage_id, start_time, end_time, exc
             raise HTTPException(409, f"{other['artist']} is already playing {other['stage']} from {when}")
 
 
+def _invalidate_agenda_drafts(db, performance_id):
+    db.execute(
+        """UPDATE schedules SET revision=revision+1 WHERE id IN (
+               SELECT schedule_id FROM schedule_items WHERE performance_id=? AND is_personal=0
+           )""", (str(performance_id),),
+    )
+
+
 def _follow_new_times(db, performance_id, old, start_time, end_time):
     """Keep saved schedule items inside a set whose times changed.
 
@@ -358,6 +366,7 @@ def create_group_performance(group_id: UUID, body: PerformanceCreateRequest, use
 
 @router.patch("/groups/{group_id}/performances/{performance_id}", response_model=Performance)
 def update_group_performance(group_id: UUID, performance_id: UUID, body: PerformanceUpdateRequest, user=Depends(require_member), db=Depends(get_db)):
+    db.execute("BEGIN IMMEDIATE")
     group = _group(db, group_id)
     old = _owned(_performance(db, performance_id), group, "performance")
     artist_id = body.artist_id or old["artist_id"]
@@ -365,6 +374,10 @@ def update_group_performance(group_id: UUID, performance_id: UUID, body: Perform
     start_time = body.start_time or datetime.fromisoformat(old["start_time"])
     end_time = body.end_time or datetime.fromisoformat(old["end_time"])
     _check_performance(db, group, artist_id, stage_id, start_time, end_time, exclude_id=performance_id)
+    if (str(artist_id), str(stage_id), start_time, end_time) != (
+        old["artist_id"], old["stage_id"], datetime.fromisoformat(old["start_time"]), datetime.fromisoformat(old["end_time"])
+    ):
+        _invalidate_agenda_drafts(db, performance_id)
     db.execute("UPDATE performances SET artist_id=?,stage_id=?,start_time=?,end_time=? WHERE id=?",
                (str(artist_id), str(stage_id), start_time.isoformat(), end_time.isoformat(), str(performance_id)))
     _follow_new_times(db, performance_id, old, start_time, end_time)
@@ -374,8 +387,10 @@ def update_group_performance(group_id: UUID, performance_id: UUID, body: Perform
 @router.delete("/groups/{group_id}/performances/{performance_id}", response_model=None)
 def delete_group_performance(group_id: UUID, performance_id: UUID, user=Depends(require_member), db=Depends(get_db)):
     """Delete a set this group added, removing it from the group's saved plans first."""
+    db.execute("BEGIN IMMEDIATE")
     group = _group(db, group_id)
     _owned(_performance(db, performance_id), group, "performance")
+    _invalidate_agenda_drafts(db, performance_id)
     db.execute("DELETE FROM schedule_items WHERE performance_id=? AND schedule_id IN (SELECT id FROM schedules WHERE group_id=?)", (str(performance_id), group["id"]))
     try:
         db.execute("DELETE FROM performances WHERE id=?", (str(performance_id),))

@@ -11,6 +11,7 @@ struct FestivalMapView: View {
         let id: String
         let number: Int?
         let marker: MapMarker
+        var breakTitle: String? = nil
     }
 
     var body: some View {
@@ -29,7 +30,9 @@ struct FestivalMapView: View {
                 }
                 ForEach(pins) { pin in
                     SwiftUI.Group {
-                        if linksToMeetups {
+                        if let title = pin.breakTitle {
+                            pinLabel(pin).accessibilityLabel(title).allowsHitTesting(false)
+                        } else if linksToMeetups {
                             NavigationLink {
                                 MeetupDetailView(meetupID: pin.id)
                             } label: {
@@ -50,12 +53,13 @@ struct FestivalMapView: View {
 
     private func pinLabel(_ pin: Pin) -> some View {
         SwiftUI.Group {
-            if let number = pin.number { Text("\(number)").font(.caption.bold()) }
+            if pin.breakTitle != nil { Image(systemName: "cup.and.saucer.fill").font(.caption.bold()) }
+            else if let number = pin.number { Text("\(number)").font(.caption.bold()) }
             else { Image(systemName: "mappin").font(.headline.bold()) }
         }
         .foregroundStyle(.white)
         .frame(width: 36, height: 36)
-        .background(.indigo, in: Circle())
+        .background(pin.breakTitle == nil ? Color.indigo : Color.teal, in: Circle())
         .overlay(Circle().strokeBorder(.white, lineWidth: 2))
         .shadow(radius: 2)
     }
@@ -97,13 +101,14 @@ struct MapMarkerPreview: View {
     @Environment(AppStore.self) private var store
     let festivalID: String
     let marker: MapMarker
+    var breakTitle: String? = nil
     @State private var image: CGImage?
     @State private var failed = false
 
     var body: some View {
         SwiftUI.Group {
             if let image {
-                FestivalMapView(image: image, pins: [.init(id: "preview", number: nil, marker: marker)])
+                FestivalMapView(image: image, pins: [.init(id: "preview", number: nil, marker: marker, breakTitle: breakTitle)])
             } else if failed {
                 Text("This pin’s map image is unavailable.").font(.caption).foregroundStyle(.secondary)
             } else {

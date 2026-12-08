@@ -54,12 +54,13 @@ final class AppStore {
     var festival: Festival? { festivals.first { $0.id == (group?.festivalId ?? browsingFestivalID) } }
     /// Show times in the zone of the festival being viewed, so "6 pm" at the festival reads as 6 pm.
     private func syncFestivalClock() { FestivalClock.zone = FestivalClock.zone(for: festival) }
-    var isOrganizer: Bool { group?.creatorId == user?.id }
+    var isOrganizer: Bool { user.map { $0.id == group?.creatorId } ?? false }
     /// Any group member can add sets to the group's own lineup.
     var canAddPerformances: Bool { selectedGroupID != nil }
     /// Published sets are read-only; a set a group added can be changed by that group's members.
     func canEdit(_ performance: Performance) -> Bool { performance.groupId != nil && performance.groupId == selectedGroupID }
     var activeSchedule: Schedule? { schedules.first(where: \.isActive) }
+    var canEditGroupSchedule: Bool { isOrganizer && !offline && activeSchedule?.items != nil }
     var groupItems: [ScheduleItem] { activeSchedule?.items ?? [] }
     var visibleItems: [ScheduleItem] { (scope == .mine ? personalItems : groupItems).sorted { FestivalClock.before($0.startTime, $1.startTime) } }
     var days: [String] { Array(Set(performances.map { FestivalClock.dayKey($0.startTime) })).sorted() }
@@ -283,10 +284,11 @@ final class AppStore {
         }
         var copies: [String: String] = [:]
         let owned = items.map { item in
-            let id = item.userId == user.id ? item.id : UUID().uuidString
+            let inherited = item.isInherited == true || item.userId != user.id
+            let id = inherited ? UUID().uuidString : item.id
             if id != item.id, previous[item.id] != nil { copies[item.id] = id }
             return ScheduleItem(id: id, scheduleId: active.id, performanceId: item.performanceId, userId: user.id, itemType: item.itemType, startTime: item.startTime, endTime: item.endTime,
-                                breakName: item.breakName, breakLocation: item.breakLocation)
+                                breakName: item.breakName, breakLocation: item.breakLocation, marker: item.marker)
         }
         personalItems = try await repository.execute(try .write(
             groupPath + "/personal-schedule", method: "PATCH",
@@ -294,6 +296,42 @@ final class AppStore {
         ))
         scope = .mine; notice = "Saved to your plan. Group schedule unchanged."
     }
+    func saveGroup(_ items: [ScheduleItem], scheduleID: String, expectedRevision: Int,
+                   allowWalkingConflicts: Bool, walkingMinutes: Int = 15) async throws {
+        try requireOnline()
+        guard isOrganizer, let groupID = selectedGroupID else {
+            throw APIError(code: "403", message: "Only the group organizer can edit the group plan.")
+        }
+        guard activeSchedule?.id == scheduleID else {
+            throw APIError(code: "409", message: "The active plan changed. Reload and review the latest group plan.")
+        }
+        let path = "groups/\(groupID)"
+        let body = GroupAgendaRequest(
+            expectedRevision: expectedRevision,
+            items: items.filter { $0.itemType == "performance" || $0.itemType == "break" }.map(GroupAgendaRequest.Item.init),
+            allowWalkingConflicts: allowWalkingConflicts, walkingMinutes: walkingMinutes
+        )
+        let updated: Schedule = try await repository.execute(try .write(path + "/schedules/" + scheduleID + "/agenda", method: "PATCH", body))
+        guard !offline, selectedGroupID == groupID, activeSchedule?.id == scheduleID,
+              let index = schedules.firstIndex(where: { $0.id == updated.id }) else { return }
+        schedules[index] = updated
+        do {
+            let personal: [ScheduleItem] = try await repository.execute(APIRequest(path + "/personal-schedule"))
+            guard !offline, selectedGroupID == groupID, activeSchedule?.id == scheduleID else { return }
+            personalItems = personal
+            notice = "Group plan saved."
+        } catch {
+            guard !offline, selectedGroupID == groupID, activeSchedule?.id == scheduleID else { return }
+            notice = "Group plan saved. Refresh to update your personal plan."
+        }
+    }
+
+    func groupHistory(scheduleID: String? = nil) async throws -> [PersonalScheduleRevision] {
+        try requireOnline()
+        guard let id = scheduleID ?? activeSchedule?.id else { return [] }
+        return try await repository.execute(APIRequest(groupPath + "/schedules/" + id + "/history"))
+    }
+
     func personalHistory() async throws -> [PersonalScheduleRevision] {
         try requireOnline()
         return try await repository.execute(APIRequest(groupPath + "/personal-schedule/history"))
@@ -337,9 +375,13 @@ final class AppStore {
     private func currentReplies(for updated: [Meetup]) -> [String: String] {
         let previous = Dictionary(uniqueKeysWithValues: meetups.map { ($0.id, $0) })
         return updated.reduce(into: [:]) { replies, meetup in
-            guard let old = previous[meetup.id], old.location == meetup.location,
-                  old.meetupTime == meetup.meetupTime, old.marker == meetup.marker, meetup.status == "planned" else { return }
-            replies[meetup.id] = meetupReplies[meetup.id]
+            guard meetup.status == "planned" else { return }
+            if let response = meetup.myResponse {
+                replies[meetup.id] = response
+            } else if meetup.acceptedCount == nil, let old = previous[meetup.id],
+                      old.location == meetup.location, old.meetupTime == meetup.meetupTime, old.marker == meetup.marker {
+                replies[meetup.id] = meetupReplies[meetup.id]
+            }
         }
     }
     func respondToProposal(_ proposal: MeetupChangeProposal, accept: Bool, note: String? = nil) async throws {
@@ -349,12 +391,24 @@ final class AppStore {
         // Read the persisted current meetup after voting; never apply a local guess.
         meetups = try await repository.execute(APIRequest(groupPath + "/meetups"))
         if result.status == "accepted" { meetupReplies.removeValue(forKey: result.meetupId) }
+        meetupReplies = currentReplies(for: meetups)
         notice = result.status == "rejected" ? "Proposal rejected. Original meetup kept." : result.status == "accepted" ? "Everyone accepted. Meetup updated." : "Your acceptance was saved. Waiting for the group."
     }
     func respond(_ meetup: Meetup, response: String) async throws {
         try requireOnline()
-        let _: MeetupResponse = try await repository.execute(try .write(groupPath + "/meetups/\(meetup.id)/respond", MeetupResponseRequest(response: response)))
-        meetupReplies[meetup.id] = response; notice = "Your reply was saved"
+        let result: MeetupResponse = try await repository.execute(try .write(groupPath + "/meetups/\(meetup.id)/respond", MeetupResponseRequest(response: response)))
+        guard selectedGroupID == meetup.groupId, user?.id == result.userId, !offline else { return }
+        let response = result.response
+        if let index = meetups.firstIndex(where: { $0.id == meetup.id }) {
+            let previous = meetupReplies[meetup.id]
+            if let count = meetups[index].acceptedCount {
+                meetups[index].acceptedCount = max(0, count + (response == "yes" ? 1 : 0) - (previous == "yes" ? 1 : 0))
+            }
+            meetups[index].myResponse = response
+            meetups[index].memberResponses?[result.userId] = response
+        }
+        meetupReplies[meetup.id] = response
+        notice = "Your reply was saved"
     }
     func festivalMap(festivalID: String, revision: String? = nil) async throws -> FestivalMap? {
         if offline {
@@ -377,19 +431,19 @@ final class AppStore {
         guard let user else { return }
         let groupID = selectedGroupID
         let festivalID = festival?.id
-        let path = groupPath
+        if groupID != nil { try await loadSelection() }
+        let savedSchedules = schedules
+        let savedPersonalItems = personalItems
+        let savedMeetups = meetups
+        let savedBreaks = groupItems + savedPersonalItems
         var currentMapID: String?
         var maps: [FestivalMap] = []
-        var savedMeetups = meetups
         var mapError: Error?
         do {
-            if groupID != nil {
-                savedMeetups = try await repository.execute(APIRequest(path + "/meetups"))
-            }
             if let festivalID {
                 let current = try await repository.festivalMap(festivalID: festivalID, revision: nil)
                 currentMapID = current?.id
-                maps = try await mapsForSnapshot(festivalID: festivalID, current: current, meetups: savedMeetups)
+                maps = try await mapsForSnapshot(festivalID: festivalID, current: current, meetups: savedMeetups, breaks: savedBreaks)
             }
         } catch is CancellationError {
             throw CancellationError()
@@ -411,7 +465,7 @@ final class AppStore {
 
         let snapshot = SavedFestival(savedAt: Date(), user: user, festivals: festivals, groups: groups,
                                      selectedGroupID: groupID, performances: performances, preferences: preferences,
-                                     members: members, schedules: schedules, personalItems: personalItems, meetups: savedMeetups,
+                                     members: members, schedules: savedSchedules, personalItems: savedPersonalItems, meetups: savedMeetups,
                                      meetupProposals: meetupProposals, browsingFestivalID: festivalID,
                                      currentMapID: currentMapID, maps: maps,
                                      meetupReplies: currentReplies(for: savedMeetups), artistNames: artistNames, stageNames: stageNames, userNames: userNames)
@@ -429,16 +483,18 @@ final class AppStore {
         if let mapError {
             notice = "Plan saved. Offline map unavailable. \(mapError.localizedDescription)"
         } else {
-            notice = maps.isEmpty ? "Plan and lineup saved. No festival map was uploaded." : "Plan, reunion map and meetup locations saved on this phone."
+            notice = maps.isEmpty ? "Plan and lineup saved. No festival map was uploaded." : "Plan, reunion map and pinned locations saved on this phone."
         }
     }
 
-    private func mapsForSnapshot(festivalID: String, current: FestivalMap?, meetups: [Meetup]) async throws -> [FestivalMap] {
+    private func mapsForSnapshot(festivalID: String, current: FestivalMap?, meetups: [Meetup], breaks: [ScheduleItem]) async throws -> [FestivalMap] {
         var maps = current.map { [$0] } ?? []
-        let revisions = Set(meetups.filter { $0.status != "cancelled" }.compactMap { $0.marker?.mapId })
+        let meetupRevisions = meetups.filter { $0.status != "cancelled" }.compactMap { $0.marker?.mapId }
+        let breakRevisions = breaks.filter { $0.itemType == "break" }.compactMap { $0.marker?.mapId }
+        let revisions = Set(meetupRevisions + breakRevisions)
         for revision in revisions.sorted() where revision != current?.id {
             guard let map = try await repository.festivalMap(festivalID: festivalID, revision: revision) else {
-                throw APIError(code: "map_revision", message: "A meetup’s map revision is unavailable.")
+                throw APIError(code: "map_revision", message: "A saved location’s map revision is unavailable.")
             }
             maps.append(map)
         }
@@ -481,7 +537,7 @@ final class AppStore {
         offline = false
         do { try await refresh() } catch { offline = true; throw error }
     }
-    static func issues(items: [ScheduleItem], performances: [Performance], walkMinutes: Int) -> [TimingIssue] {
+    nonisolated static func issues(items: [ScheduleItem], performances: [Performance], walkMinutes: Int) -> [TimingIssue] {
         let sorted = items.sorted { FestivalClock.before($0.startTime, $1.startTime) }
         var issues: [TimingIssue] = []
         for (index, first) in sorted.enumerated() {
@@ -492,6 +548,11 @@ final class AppStore {
                 issues.append(TimingIssue(first: first, second: second, overlap: true, availableMinutes: Int(start.timeIntervalSince(end) / 60), walkMinutes: 0))
             }
         }
+        let breaks = sorted.compactMap { item -> (start: Date, end: Date)? in
+            guard item.itemType == "break", let start = FestivalClock.date(item.startTime),
+                  let end = FestivalClock.date(item.endTime), start < end else { return nil }
+            return (start, end)
+        }
         let staged = sorted.compactMap { item in
             performances.first { $0.id == item.performanceId }.map { (item, $0.stageId) }
         }
@@ -499,7 +560,16 @@ final class AppStore {
             guard firstStage != secondStage,
                   let end = FestivalClock.date(first.endTime), let start = FestivalClock.date(second.startTime),
                   start >= end else { continue }
-            let gap = Int(start.timeIntervalSince(end) / 60)
+            var occupied = 0.0
+            var countedUntil = end
+            for rest in breaks {
+                let restStart = max(end, rest.start, countedUntil)
+                let restEnd = min(start, rest.end)
+                guard restStart < restEnd else { continue }
+                occupied += restEnd.timeIntervalSince(restStart)
+                countedUntil = restEnd
+            }
+            let gap = Int(max(0, start.timeIntervalSince(end) - occupied) / 60)
             if gap < walkMinutes {
                 issues.append(TimingIssue(first: first, second: second, overlap: false, availableMinutes: gap, walkMinutes: walkMinutes))
             }

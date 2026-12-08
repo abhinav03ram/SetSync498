@@ -81,7 +81,8 @@ actor MockRepository: SetSyncRepository {
             let performance = tables["performances"]?.first { $0["id"] as? String == item["performance_id"] as? String }
             return ["label": performance?["artist_name"] ?? item["break_name"] ?? (item["item_type"] as? String ?? "Event").capitalized,
                     "stage": performance?["stage_name"] ?? NSNull(), "location": item["break_location"] ?? NSNull(),
-                    "start_time": item["start_time"] ?? "", "end_time": item["end_time"] ?? ""]
+                    "start_time": item["start_time"] ?? "", "end_time": item["end_time"] ?? "",
+                    "marker": item["marker"] ?? NSNull()]
         }
         var remaining = current
         var removed: [[String: Any]] = []
@@ -91,6 +92,7 @@ actor MockRepository: SetSyncRepository {
                 $0["performance_id"] as? String == old["performance_id"] as? String &&
                 $0["break_name"] as? String == old["break_name"] as? String &&
                 $0["break_location"] as? String == old["break_location"] as? String &&
+                marker($0["marker"]) == marker(old["marker"]) &&
                 date($0, "start_time") == date(old, "start_time") && date($0, "end_time") == date(old, "end_time")
             }) {
                 remaining.remove(at: index)
@@ -107,6 +109,110 @@ actor MockRepository: SetSyncRepository {
         }
         changes.append(contentsOf: remaining.map { ["after": snapshot($0)] })
         return changes
+    }
+
+    private func validateAgendaItem(_ item: [String: Any], previous: [String: Any]?,
+                                    festivalID: String, groupID: String) throws {
+        func invalid(_ message: String) -> APIError { APIError(code: "422", message: message) }
+        guard let start = FestivalClock.date(item["start_time"] as? String ?? ""),
+              let end = FestivalClock.date(item["end_time"] as? String ?? ""), start < end else {
+            throw invalid("Every event must end after it starts.")
+        }
+        if item["item_type"] as? String == "performance" {
+            guard let performanceID = item["performance_id"] as? String,
+                  let performance = tables["performances"]?.first(where: {
+                      $0["id"] as? String == performanceID && $0["festival_id"] as? String == festivalID && Self.visible($0, to: groupID)
+                  }),
+                  let officialStart = FestivalClock.date(performance["start_time"] as? String ?? ""),
+                  let officialEnd = FestivalClock.date(performance["end_time"] as? String ?? ""),
+                  officialStart <= start, end <= officialEnd else {
+                throw invalid("Choose a performance from this festival and keep attendance within its official times.")
+            }
+        }
+        if let value = item["marker"], !(value is NSNull) {
+            guard item["item_type"] as? String == "break", let pin = marker(value),
+                  (0...1).contains(pin.x), (0...1).contains(pin.y),
+                  pin.mapId == maps[festivalID]?.last?.id || pin == marker(previous?["marker"]) else {
+                throw invalid("Select a break marker on the current festival map.")
+            }
+        }
+    }
+
+    private func inheritedAgenda(_ items: [[String: Any]], for userID: String) -> [[String: Any]] {
+        let assigned = items.filter { $0["user_id"] as? String == userID }
+        let shared = items.filter { item in
+            guard item["user_id"] as? String == nil else { return false }
+            return !assigned.contains { other in
+                FestivalClock.before(item["start_time"] as? String ?? "", other["end_time"] as? String ?? "") &&
+                    FestivalClock.before(other["start_time"] as? String ?? "", item["end_time"] as? String ?? "")
+            }
+        }
+        return (assigned + shared).map { item in
+            var inherited = item
+            inherited["is_inherited"] = true
+            return inherited
+        }
+    }
+
+    private func deactivateSchedules(in group: String, except scheduleID: String? = nil) {
+        for index in tables["schedules", default: []].indices {
+            let row = tables["schedules"]![index]
+            guard row["group_id"] as? String == group, row["id"] as? String != scheduleID,
+                  row["is_active"] as? Bool == true else { continue }
+            tables["schedules"]![index]["is_active"] = false
+            tables["schedules"]![index]["revision"] = (row["revision"] as? Int ?? 0) + 1
+        }
+    }
+
+    private func validateGroupAgenda(previous: [[String: Any]], proposed: [[String: Any]], groupID: String,
+                                     walkingMinutes: Int, allowWalkingConflicts: Bool) throws {
+        let decoder = APIClient.decoder()
+        let before = try decoder.decode([ScheduleItem].self, from: JSONSerialization.data(withJSONObject: previous))
+        let after = try decoder.decode([ScheduleItem].self, from: JSONSerialization.data(withJSONObject: proposed))
+        let lineup = try decoder.decode([Performance].self,
+            from: JSONSerialization.data(withJSONObject: tables["performances", default: []]))
+        let originals = Dictionary(uniqueKeysWithValues: before.map { ($0.id, $0) })
+        for item in after {
+            guard let old = originals[item.id],
+                  old.itemType != item.itemType || old.performanceId != item.performanceId else { continue }
+            guard old.canReplace(withType: item.itemType, start: item.startTime, end: item.endTime) else {
+                throw APIError(code: "422", message: "A replacement involving a performance must overlap the original event.")
+            }
+        }
+        var checked = Set<String>()
+        for item in before where item.userId != nil && !checked.contains(item.id) {
+            let cohort = before.filter { $0.sharesGroupEdit(with: item) }
+            checked.formUnion(cohort.map(\.id))
+            let changes = cohort.map { original in
+                (original, after.first { $0.id == original.id })
+            }.filter { old, new in
+                new.map { !old.matchesPlanItem($0) } ?? true
+            }
+            guard let first = changes.first else { continue }
+            guard changes.count == cohort.count, changes.allSatisfy({ change in
+                guard let a = first.1, let b = change.1 else { return first.1 == nil && change.1 == nil }
+                return a.matchesPlanItem(a.replacing(with: b))
+            }) else {
+                throw APIError(code: "422", message: "Apply changes to the entire split plan entry together.")
+            }
+        }
+        let members = tables["members", default: []].compactMap { row in
+            row["group_id"] as? String == groupID ? row["user_id"] as? String : nil
+        }
+        for member in members {
+            let original = before.filter { $0.userId == nil || $0.userId == member }
+            let updated = after.filter { $0.userId == nil || $0.userId == member }
+            let prior = AppStore.issues(items: original, performances: lineup, walkMinutes: walkingMinutes)
+            for issue in AppStore.issues(items: updated, performances: lineup, walkMinutes: walkingMinutes) {
+                if prior.contains(where: { $0.id == issue.id && $0.overlap == issue.overlap && $0.availableMinutes <= issue.availableMinutes }) {
+                    continue
+                }
+                if issue.overlap { throw APIError(code: "422", message: "Schedule conflict: events overlap.") }
+                if !allowWalkingConflicts {
+                    throw APIError(code: "422", message: "Walking time warning: allow more time between stages.")
+                }
+            }
+        }
     }
 
     private func route(_ r: APIRequest) throws -> Any {
@@ -265,6 +371,9 @@ actor MockRepository: SetSyncRepository {
                     tables["meetups"]![meetup]["location"] = proposal["proposed_location"]
                     tables["meetups"]![meetup]["meetup_time"] = proposal["proposed_meetup_time"]
                     tables["meetups"]![meetup]["marker"] = proposal["proposed_marker"]
+                    tables["meetups"]![meetup].removeValue(forKey: "my_response")
+                    tables["meetups"]![meetup]["accepted_count"] = 0
+                    tables["meetups"]![meetup]["member_responses"] = [String: String]()
                 }
             }
             proposal["is_current"] = proposal["status"] as? String == "pending"
@@ -285,11 +394,61 @@ actor MockRepository: SetSyncRepository {
             var row = body; row["id"] = id; row["group_id"] = group; row["user_id"] = DemoFixture.userID; row["artist_id"] = parts[3]
             tables["preferences", default: []].append(row); return row
         case "schedules":
+            if parts.count == 5 {
+                guard let index = tables["schedules"]?.firstIndex(where: {
+                    $0["id"] as? String == parts[3] && $0["group_id"] as? String == group
+                }) else { throw APIError(code: "404", message: "Schedule not found in this group.") }
+                let scheduleID = parts[3]
+                let historyKey = "group-history-" + scheduleID
+                if parts[4] == "history", r.method == "GET" { return tables[historyKey, default: []] }
+                guard parts[4] == "agenda", r.method == "PATCH" else { throw fail("Demo operation unavailable") }
+                let groupRow = try one("groups", "id", group)
+                guard groupRow["creator_id"] as? String == DemoFixture.userID else {
+                    throw APIError(code: "403", message: "Only the group organizer can edit this plan.")
+                }
+                var schedule = tables["schedules"]![index]
+                let revision = schedule["revision"] as? Int ?? 0
+                guard schedule["is_active"] as? Bool == true, body["expected_revision"] as? Int == revision else {
+                    throw APIError(code: "409", message: "The group plan changed. Reload and review the latest version.")
+                }
+                guard let festivalID = groupRow["festival_id"] as? String,
+                      let submitted = body["items"] as? [[String: Any]] else { throw fail("Invalid group agenda.") }
+                let previous = schedule["items"] as? [[String: Any]] ?? []
+                let editable = previous.filter { $0["item_type"] as? String != "meetup" }
+                var seen = Set<String>()
+                let items = try submitted.map { item -> [String: Any] in
+                    guard let itemID = item["id"] as? String, seen.insert(itemID).inserted,
+                          item["user_id"] == nil, item["schedule_id"] == nil,
+                          ["performance", "break"].contains(item["item_type"] as? String ?? "") else {
+                        throw fail("Invalid group agenda item.")
+                    }
+                    let old = editable.first { $0["id"] as? String == itemID }
+                    try validateAgendaItem(item, previous: old, festivalID: festivalID, groupID: group)
+                    var row = item
+                    row["schedule_id"] = scheduleID
+                    row["user_id"] = old?["user_id"] ?? NSNull()
+                    return row
+                }
+                let changes = revisionChanges(from: editable, to: items, copies: [:])
+                guard !changes.isEmpty else { return schedule }
+                try validateGroupAgenda(previous: editable, proposed: items, groupID: group,
+                    walkingMinutes: max(10, body["walking_minutes"] as? Int ?? 10),
+                    allowWalkingConflicts: body["allow_walking_conflicts"] as? Bool == true)
+                schedule["revision"] = revision + 1
+                schedule["items"] = items + previous.filter { $0["item_type"] as? String == "meetup" }
+                tables["schedules"]![index] = schedule
+                tables[historyKey, default: []].insert(["id": id, "schedule_id": scheduleID, "user_id": DemoFixture.userID,
+                                                        "saved_at": now, "changes": changes], at: 0)
+                return schedule
+            }
             if parts.count == 4 {
                 if r.method == "PATCH" {
                     guard let i = tables["schedules"]?.firstIndex(where: { $0["id"] as? String == parts[3] && $0["group_id"] as? String == group }) else { throw fail("Schedule not found") }
                     if body["is_active"] as? Bool == true {
-                        for j in tables["schedules"]!.indices where tables["schedules"]![j]["group_id"] as? String == group { tables["schedules"]![j]["is_active"] = false }
+                        deactivateSchedules(in: group, except: parts[3])
+                    } else if body["is_active"] as? Bool == false && tables["schedules"]![i]["is_active"] as? Bool == true {
+                        let revision = tables["schedules"]![i]["revision"] as? Int ?? 0
+                        tables["schedules"]![i]["revision"] = revision + 1
                     }
                     tables["schedules"]![i].merge(body) { _, new in new }
                 }
@@ -309,9 +468,7 @@ actor MockRepository: SetSyncRepository {
                 return [[String: Any]]()
             }
             let key = "personal-" + scheduleID
-            let inherited = (active?["items"] as? [[String: Any]] ?? []).filter {
-                $0["user_id"] as? String == nil || $0["user_id"] as? String == DemoFixture.userID
-            }
+            let inherited = inheritedAgenda(active?["items"] as? [[String: Any]] ?? [], for: DemoFixture.userID)
             let previous = tables[key] ?? inherited
             guard r.method == "PATCH" else { return previous }
             let proposed = body["items"] as? [[String: Any]] ?? []
@@ -320,8 +477,15 @@ actor MockRepository: SetSyncRepository {
                 throw fail("The active schedule changed. Reopen your plan and try again.")
             }
             let sorted = proposed.sorted { FestivalClock.before($0["start_time"] as? String ?? "", $1["start_time"] as? String ?? "") }
+            let festivalID = try one("groups", "id", group)["festival_id"] as! String
+            let copies = body["copied_item_ids"] as? [String: String] ?? [:]
             var lastEnd: Date?
             for item in sorted {
+                let old = previous.first {
+                    let id = $0["id"] as? String ?? ""
+                    return (copies[id] ?? id) == item["id"] as? String
+                }
+                try validateAgendaItem(item, previous: old, festivalID: festivalID, groupID: group)
                 guard let start = FestivalClock.date(item["start_time"] as? String ?? ""),
                       let end = FestivalClock.date(item["end_time"] as? String ?? ""), start < end else {
                     throw fail("Every event must end after it starts.")
@@ -346,8 +510,9 @@ actor MockRepository: SetSyncRepository {
                     item["schedule_id"] = scheduleID
                     return item
                 }
-                let schedule: [String: Any] = ["id": scheduleID, "group_id": group, "name": option["option_type"]!, "created_by": DemoFixture.userID, "created_at": now, "is_active": true, "items": items]
-                for i in tables["schedules", default: []].indices { if tables["schedules"]![i]["group_id"] as? String == group { tables["schedules"]![i]["is_active"] = false } }
+                let oldRevision = tables["schedules"]?.first { $0["id"] as? String == scheduleID }?["revision"] as? Int
+                let schedule: [String: Any] = ["revision": (oldRevision ?? 0) + 1, "id": scheduleID, "group_id": group, "name": option["option_type"]!, "created_by": DemoFixture.userID, "created_at": now, "is_active": true, "items": items]
+                deactivateSchedules(in: group, except: scheduleID)
                 if let index = tables["schedules"]?.firstIndex(where: { $0["id"] as? String == scheduleID }) {
                     tables["schedules"]![index] = schedule
                 } else {
@@ -406,6 +571,9 @@ actor MockRepository: SetSyncRepository {
                     tables["meetups"]![index]["location"] = location
                     tables["meetups"]![index]["meetup_time"] = time
                     tables["meetups"]![index]["marker"] = proposedMarker
+                    tables["meetups"]![index].removeValue(forKey: "my_response")
+                    tables["meetups"]![index]["accepted_count"] = 0
+                    tables["meetups"]![index]["member_responses"] = [String: String]()
                     proposal["status"] = "accepted"
                     proposal["resolved_at"] = now
                     proposal["is_current"] = false
@@ -414,11 +582,28 @@ actor MockRepository: SetSyncRepository {
                 return proposal
             }
             if parts.count == 3 {
-                if r.method == "POST" { var row = body; row["id"] = id; row["group_id"] = group; row["created_by"] = DemoFixture.userID; row["status"] = "planned"; tables["meetups", default: []].append(row); return row }
-                return rows("meetups", "group_id", group)
+                if r.method == "POST" { var row = body; row["id"] = id; row["group_id"] = group; row["created_by"] = DemoFixture.userID; row["status"] = "planned"; row["member_responses"] = [String: String](); row["accepted_count"] = 0; tables["meetups", default: []].append(row); return row }
+                let memberIDs = Set(rows("members", "group_id", group).compactMap { $0["user_id"] as? String })
+                return rows("meetups", "group_id", group).map { meetup in
+                    var meetup = meetup
+                    let responses = (meetup["member_responses"] as? [String: String] ?? [:])
+                        .filter { memberIDs.contains($0.key) }
+                    meetup["member_responses"] = responses
+                    meetup["my_response"] = responses[DemoFixture.userID]
+                    meetup["accepted_count"] = responses.values.filter { $0 == "yes" }.count
+                    return meetup
+                }
             }
-            if parts.last == "respond" { return ["meetup_id": parts[3], "user_id": DemoFixture.userID, "response": body["response"] ?? "yes"] }
             guard let index = tables["meetups"]?.firstIndex(where: { $0["id"] as? String == parts[3] && $0["group_id"] as? String == group }) else { throw fail("Meetup not found") }
+            if parts.last == "respond" {
+                let response = body["response"] as? String ?? "yes"
+                tables["meetups"]![index]["my_response"] = response
+                var responses = tables["meetups"]![index]["member_responses"] as? [String: String] ?? [:]
+                responses[DemoFixture.userID] = response
+                tables["meetups"]![index]["member_responses"] = responses
+                tables["meetups"]![index]["accepted_count"] = responses.values.filter { $0 == "yes" }.count
+                return ["meetup_id": parts[3], "user_id": DemoFixture.userID, "response": response]
+            }
             tables["meetups"]![index].merge(body) { _, new in new }; return tables["meetups"]![index]
         default: throw fail("Demo operation unavailable")
         }
@@ -495,7 +680,7 @@ enum DemoFixture {
             "members": people.sorted { $0.key < $1.key }.map { ["group_id": groupID, "user_id": $0.key, "joined_at": now, "name": $0.value] },
             "preferences": [31,33,36].map { ["id": id(100+$0), "group_id": groupID, "user_id": userID, "artist_id": id($0), "priority": "must_see"] },
             "schedules": [["id": scheduleID, "group_id": groupID, "name": "Saturday together", "created_by": userID, "created_at": now, "is_active": true, "items": planItems(schedule: scheduleID)]],
-            "meetups": [["id": id(90), "title": "Dinner Reunion", "marker": ["map_id": mapID, "x": 0.40, "y": 0.55], "group_id": groupID, "location": "Fountain — east side", "meetup_time": timestamp("20:00"), "created_by": id(2), "status": "planned"]],
+            "meetups": [["id": id(90), "title": "Dinner Reunion", "accepted_count": 1, "member_responses": [id(2): "yes", id(3): "maybe", id(4): "no"], "marker": ["map_id": mapID, "x": 0.40, "y": 0.55], "group_id": groupID, "location": "Fountain — east side", "meetup_time": timestamp("20:00"), "created_by": id(2), "status": "planned"]],
             "proposals": [["id": id(300), "group_id": groupID, "meetup_id": id(90), "proposed_by": id(2), "proposed_by_name": "Sam", "original_marker": ["map_id": mapID, "x": 0.40, "y": 0.55], "proposed_marker": ["map_id": mapID, "x": 0.15, "y": 0.82], "original_location": "Fountain — east side", "original_meetup_time": timestamp("20:00"), "proposed_location": "Main Entrance", "proposed_meetup_time": timestamp("20:30"), "is_current": true, "status": "pending", "created_at": now, "resolved_at": NSNull(), "votes": people.keys.sorted().map { user -> [String: Any] in ["user_id": user, "user_name": people[user]!, "response": user == id(2) ? "accepted" : "pending", "note": NSNull(), "responded_at": user == id(2) ? now as Any : NSNull()] }]],
             "invitations": [], "options": [], "constraints": []
         ]

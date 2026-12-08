@@ -99,6 +99,16 @@ class SpotifyConnection(Model):
     token_data: str
     updated_at: AwareDatetime
 
+class MapMarker(Model):
+    map_id: UUID
+    x: float = Field(ge=0, le=1, allow_inf_nan=False, strict=True)
+    y: float = Field(ge=0, le=1, allow_inf_nan=False, strict=True)
+
+
+def decode_marker(value):
+    return MapMarker.model_validate_json(value) if isinstance(value, str) else value
+
+
 class Schedule(Model):
     id: UUID
     group_id: UUID
@@ -106,6 +116,8 @@ class Schedule(Model):
     created_by: UUID
     created_at: AwareDatetime
     is_active: bool
+    revision: int = 0
+    items: list['ScheduleItem'] | None = None
 
 class ScheduleOption(Model):
     id: UUID
@@ -125,6 +137,9 @@ class ScheduleItem(Model):
     end_time: AwareDatetime
     break_name: str | None = None
     break_location: str | None = None
+    marker: MapMarker | None = None
+    is_inherited: bool | None = None
+    _decode_marker = field_validator('marker', mode='before')(decode_marker)
 
 class SchedulingConstraint(Model):
     id: UUID
@@ -133,17 +148,10 @@ class SchedulingConstraint(Model):
     type: str
     parameters_json: str
 
-class MapMarker(Model):
-    map_id: UUID
-    x: float = Field(ge=0, le=1, allow_inf_nan=False, strict=True)
-    y: float = Field(ge=0, le=1, allow_inf_nan=False, strict=True)
-
-
-def decode_marker(value):
-    return MapMarker.model_validate_json(value) if isinstance(value, str) else value
-
-
 class Meetup(Model):
+    my_response: Literal['yes', 'no', 'maybe'] | None = None
+    accepted_count: int = 0
+    member_responses: dict[UUID, Literal['yes', 'no', 'maybe']] = Field(default_factory=dict)
     title: str | None = None
     marker: MapMarker | None = None
     _decode_marker = field_validator("marker", mode="before")(decode_marker)

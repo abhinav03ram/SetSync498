@@ -164,6 +164,63 @@ final class FestivalMapTests: XCTestCase {
         XCTAssertFalse(failing.meetups.isEmpty)
     }
 
+    @MainActor func testBreakMarkerMoveAndRemovalLeaveSavedRevisionAvailableOffline() async throws {
+        let url = temporarySnapshot()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let online = AppStore(repository: MockRepository(), cacheURL: url)
+        await online.start()
+        try await online.createSchedule(name: "Break map")
+        let schedule = try XCTUnwrap(online.activeSchedule)
+        let upload = try MapImageUpload(XCTUnwrap(DemoFixture.sampleMap.data))
+        try await online.uploadFestivalMap(festivalID: DemoFixture.festivalID, upload: upload)
+        let breakImage = try await online.festivalMap(festivalID: DemoFixture.festivalID)
+        let oldRevision = try XCTUnwrap(breakImage)
+        XCTAssertFalse(online.meetups.contains { $0.marker?.mapId == oldRevision.id })
+        let oldMarker = MapMarker(mapId: oldRevision.id, x: 0.15, y: 0.65)
+        var rest = ScheduleItem(id: UUID().uuidString, scheduleId: schedule.id, performanceId: nil,
+                                userId: online.user?.id, itemType: "break",
+                                startTime: "2026-11-14T23:00:00Z", endTime: "2026-11-14T23:30:00Z",
+                                breakName: "Dinner", breakLocation: "Food court", marker: oldMarker)
+        let performance = try XCTUnwrap(online.performances.first { $0.id == DemoFixture.id(40) })
+        let attendance = online.item(for: performance).attending(from: DemoFixture.timestamp("17:10"),
+                                                                 until: DemoFixture.timestamp("17:25"))
+        try await online.savePersonal([attendance, rest])
+
+        try await online.uploadFestivalMap(festivalID: DemoFixture.festivalID, upload: upload)
+        let current = try await online.festivalMap(festivalID: DemoFixture.festivalID)
+        let currentID = try XCTUnwrap(current?.id)
+        XCTAssertNotEqual(oldRevision.id, currentID)
+        try await online.saveOffline()
+
+        rest.marker = MapMarker(mapId: currentID, x: 0.5, y: 0.75)
+        try await online.savePersonal([attendance, rest])
+        try await online.refresh()
+        XCTAssertEqual(online.personalItems.first(where: { $0.id == rest.id })?.marker, rest.marker)
+        rest.marker = nil
+        try await online.savePersonal([attendance, rest])
+        try await online.refresh()
+        XCTAssertEqual(online.personalItems.first(where: { $0.id == rest.id })?.breakName, "Dinner")
+        XCTAssertNil(online.personalItems.first(where: { $0.id == rest.id })?.marker)
+
+        let unreachable = UnreachableMapRepository()
+        let reopened = AppStore(repository: unreachable, cacheURL: url)
+        try reopened.openSavedCopy()
+        XCTAssertFalse(reopened.writable)
+        XCTAssertEqual(reopened.personalItems.first(where: { $0.id == rest.id })?.marker, oldMarker)
+        XCTAssertEqual(reopened.personalItems.first(where: { $0.id == attendance.id })?.startTime, attendance.startTime)
+        XCTAssertEqual(reopened.personalItems.first(where: { $0.id == attendance.id })?.endTime, attendance.endTime)
+        let meetup = try XCTUnwrap(reopened.meetups.first)
+        let agenda = ScheduleAgendaDay.build(items: reopened.personalItems, meetups: reopened.meetups,
+                                            groupID: reopened.selectedGroupID)
+        XCTAssertEqual(agenda.flatMap(\.items).map(\.id),
+                       ["schedule-" + attendance.id, "schedule-" + rest.id, "meetup-" + meetup.id])
+        let cached = try await reopened.festivalMap(festivalID: DemoFixture.festivalID, revision: oldMarker.mapId)
+        XCTAssertEqual(cached?.data, oldRevision.data)
+        XCTAssertNotNil(cached?.decodedImage())
+        let requests = await unreachable.requestCount()
+        XCTAssertEqual(requests, 0)
+    }
+
     private func temporarySnapshot() -> URL {
         URL.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("snapshot.json")
     }

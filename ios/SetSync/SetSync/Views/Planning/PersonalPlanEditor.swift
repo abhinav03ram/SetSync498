@@ -1,14 +1,23 @@
 import SwiftUI
 
+enum ScheduleEditingMode {
+    case personal, group
+}
+
 struct PersonalPlanEditor: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    var mode: ScheduleEditingMode = .personal
     var selectedItem: ScheduleItem? = nil
     var adding = false
+    @State private var groupScheduleID: String?
+    @State private var groupRevision = 0
     @State private var original: [ScheduleItem] = []
     @State private var draft: [ScheduleItem] = []
     @State private var loaded = false
     @State private var search = ""
+    @State private var candidatePerformance: Performance?
+    @State private var adjustingAttendance = false
     @State private var review = false
     @State private var reviewedDraft: [ScheduleItem] = []
     @State private var editing = false
@@ -17,6 +26,7 @@ struct PersonalPlanEditor: View {
     @State private var duration = "30"
     @State private var breakName = ""
     @State private var breakLocation = ""
+    @State private var breakMarker: MapMarker?
     @AppStorage("walkingMinutes") private var walkingMinutes = 15
 
     private enum ItemKind: String, CaseIterable { case performance = "Performance", rest = "Break" }
@@ -47,16 +57,37 @@ struct PersonalPlanEditor: View {
         return first...end
     }
 
+    private var editorTitle: String {
+        if mode == .group { return adding ? "Add to group plan" : "Edit group event" }
+        return adding ? "Add to my plan" : "Edit my plan"
+    }
+
     var body: some View {
-        SheetShell(title: adding ? "Add to my plan" : "Edit my plan") {
+        SheetShell(title: editorTitle) {
             Screen {
                 if let selectedItem {
                     Card {
                         Text(store.title(selectedItem)).font(.headline)
                         Text([store.subtitle(selectedItem).nonempty, FestivalClock.range(selectedItem.startTime, selectedItem.endTime)].compactMap { $0 }.joined(separator: " · "))
                             .font(.caption).foregroundStyle(.secondary)
+                        if mode == .group && affectedIDs(for: selectedItem).count > 1 {
+                            Text("This edit applies to all planned assignments for this event.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
-                    if selectedChanged {
+                    if adjustingAttendance, let performance = store.performance(selectedItem),
+                       let planned = draft.first(where: { $0.id == selectedItem.id }) {
+                        AttendanceWindowForm(performance: performance, planned: planned, buttonTitle: "Use this attendance",
+                                             canStage: { start, end in
+                            canStage(type: planned.itemType, start: start, end: end, performanceID: planned.performanceId)
+                        }, timingWarnings: { start, end in
+                            attendanceWarnings(planned.attending(from: start, until: end), replacing: true)
+                        }) { start, end in
+                            stageAttendance(planned.attending(from: start, until: end))
+                            adjustingAttendance = false
+                        }.id(planned.id)
+                        Button("Cancel attendance change") { adjustingAttendance = false }
+                    } else if selectedChanged {
                         Card {
                             if let replacement = draft.first(where: { $0.id == selectedItem.id }) {
                                 Label(store.title(replacement), systemImage: "arrow.left.arrow.right")
@@ -67,12 +98,21 @@ struct PersonalPlanEditor: View {
                             Button("Undo") { draft = original; editing = false }
                         }
                     } else {
+                        if store.performance(selectedItem) != nil {
+                            AttendanceAction(title: "Adjust attendance", symbol: "clock", tint: .blue) {
+                                editing = false
+                                candidatePerformance = nil
+                                adjustingAttendance = true
+                            }
+                        }
                         AttendanceAction(title: selectedItem.itemType == "break" ? "Edit or replace break" : "Replace performance", symbol: "arrow.left.arrow.right.circle.fill", tint: .yellow) {
                             kind = selectedItem.itemType == "break" ? .rest : .performance
+                            candidatePerformance = nil
                             editing = true
                         }
-                        AttendanceAction(title: "Remove from my plan", symbol: "minus.circle.fill", tint: .red) {
-                            draft.removeAll { $0.id == selectedItem.id }
+                        AttendanceAction(title: mode == .group ? "Remove from group plan" : "Remove from my plan", symbol: "minus.circle.fill", tint: .red) {
+                            let affected = affectedIDs(for: selectedItem)
+                            draft.removeAll { affected.contains($0.id) }
                             editing = false
                         }
                     }
@@ -92,6 +132,19 @@ struct PersonalPlanEditor: View {
                     }.pickerStyle(.segmented)
                     if kind == .rest {
                         breakForm
+                    } else if let performance = candidatePerformance {
+                        Text(store.artist(performance.artistId)).font(.headline)
+                        AttendanceWindowForm(performance: performance,
+                                             buttonTitle: editing ? "Use this performance" : "Add performance",
+                                             canStage: { canStage(type: "performance", start: $0, end: $1) },
+                                             timingWarnings: { start, end in
+                            let preview = store.item(for: performance).attending(from: start, until: end, id: performance.id)
+                            return attendanceWarnings(preview, replacing: editing)
+                        }) { start, end in
+                            stage(store.item(for: performance).attending(from: start, until: end))
+                            candidatePerformance = nil
+                        }.id(performance.id)
+                        Button("Choose another performance") { candidatePerformance = nil }
                     } else {
                         TextField("Search available sets", text: $search).textFieldStyle(.roundedBorder)
                         if available.isEmpty {
@@ -99,7 +152,7 @@ struct PersonalPlanEditor: View {
                                 .foregroundStyle(.secondary)
                         }
                         ForEach(available) { performance in
-                            Button { stage(store.item(for: performance)) } label: {
+                            Button { candidatePerformance = performance } label: {
                                 Card {
                                     ActionRow(title: store.artist(performance.artistId),
                                               subtitle: "\(FestivalClock.day(performance.startTime)) · \(FestivalClock.range(performance.startTime, performance.endTime))\n\(store.stage(performance.stageId))",
@@ -111,30 +164,79 @@ struct PersonalPlanEditor: View {
                 }
             }.safeAreaInset(edge: .bottom) {
                 PrimaryButton(title: "Review change", enabled: store.writable && loaded && draft != original) {
-                    reviewedDraft = accommodateBreaks(in: draft, comparedTo: original)
+                    reviewedDraft = mode == .group ? draft : accommodateBreaks(in: draft, comparedTo: original)
                     review = true
                 }.padding(16).background(.regularMaterial)
             }
             .onAppear {
                 guard !loaded else { return }
-                original = store.personalItems
-                draft = original
-                breakStart = selectedItem.flatMap { FestivalClock.date($0.startTime) }
-                    ?? store.performances.min(by: { FestivalClock.before($0.startTime, $1.startTime) }).flatMap { FestivalClock.date($0.startTime) }
-                    ?? store.festival?.startDate.flatMap(FestivalClock.localDay)
-                    ?? Date()
-                if let selectedItem, selectedItem.itemType == "break" {
-                    breakName = selectedItem.breakName ?? ""
-                    breakLocation = selectedItem.breakLocation ?? ""
-                    if let end = FestivalClock.date(selectedItem.endTime) {
-                        duration = String(max(1, Int(end.timeIntervalSince(breakStart) / 60)))
-                    }
+                if mode == .group {
+                    groupScheduleID = store.activeSchedule?.id
+                    groupRevision = store.activeSchedule?.revision ?? 0
+                    original = store.groupItems.filter { $0.itemType == "performance" || $0.itemType == "break" }
+                } else {
+                    original = store.personalItems.filter { $0.itemType != "meetup" }
                 }
+                draft = original
+                loadBreakFields(selectedItem)
                 loaded = true
             }
             .navigationDestination(isPresented: $review) {
-                PersonalPlanReviewView(original: original, proposed: reviewedDraft, walkingMinutes: walkingMinutes, onDone: { dismiss() })
+                PersonalPlanReviewView(original: original, proposed: reviewedDraft, walkingMinutes: walkingMinutes,
+                                       onDone: { dismiss() }, groupScheduleID: groupScheduleID, groupRevision: groupRevision)
             }
+        }
+    }
+
+    private func loadBreakFields(_ item: ScheduleItem?) {
+        breakStart = item.flatMap { FestivalClock.date($0.startTime) }
+            ?? store.performances.min(by: { FestivalClock.before($0.startTime, $1.startTime) }).flatMap { FestivalClock.date($0.startTime) }
+            ?? store.festival?.startDate.flatMap(FestivalClock.localDay)
+            ?? Date()
+        let rest = item.flatMap { $0.itemType == "break" ? $0 : nil }
+        breakName = rest?.breakName ?? ""
+        breakLocation = rest?.breakLocation ?? ""
+        breakMarker = rest?.marker
+        duration = rest.flatMap { FestivalClock.date($0.endTime) }
+            .map { String(max(1, Int($0.timeIntervalSince(breakStart) / 60))) } ?? "30"
+    }
+
+    private func affectedIDs(for item: ScheduleItem) -> Set<String> {
+        guard mode == .group else { return [item.id] }
+        return Set(original.filter { $0.sharesGroupEdit(with: item) }.map(\.id))
+    }
+
+    private func stageAttendance(_ item: ScheduleItem) {
+        guard let selectedItem else { return }
+        let affected = affectedIDs(for: selectedItem)
+        draft = draft.map { affected.contains($0.id) ? $0.replacing(with: item) : $0 }
+    }
+
+    private func attendanceWarnings(_ item: ScheduleItem, replacing: Bool) -> [String] {
+        let selected = replacing ? selectedItem : nil
+        let changed = selected.map(affectedIDs(for:)) ?? [item.id]
+        let proposed = selected == nil ? draft + [item] : draft.map {
+            changed.contains($0.id) ? $0.replacing(with: item) : $0
+        }
+        let paths: [[ScheduleItem]]
+        if mode == .group {
+            paths = store.members.map { member in
+                proposed.filter { entry in
+                    entry.userId == nil || entry.userId == member.userId || (selected == nil && entry.id == item.id)
+                }
+            }
+        } else {
+            paths = [proposed.filter { $0.itemType != "meetup" }]
+        }
+        var seen = Set<String>()
+        return paths.flatMap { path in
+            AppStore.issues(items: path, performances: store.performances, walkMinutes: walkingMinutes)
+        }.compactMap { issue in
+            guard changed.contains(issue.first.id) || changed.contains(issue.second.id),
+                  seen.insert(issue.id).inserted else { return nil }
+            let events = "\(store.title(issue.first)) → \(store.title(issue.second))"
+            return issue.overlap ? "Overlapping events · " + events
+                : "Allow \(issue.walkMinutes) min to walk · " + events
         }
     }
 
@@ -142,6 +244,9 @@ struct PersonalPlanEditor: View {
         Card {
             TextField("Break name (optional)", text: $breakName).textFieldStyle(.roundedBorder)
             TextField("Location (optional)", text: $breakLocation).textFieldStyle(.roundedBorder)
+            if let festivalID = store.festival?.id {
+                BreakMapEditor(festivalID: festivalID, marker: $breakMarker)
+            }
             let validDetails = (breakName.nonempty?.unicodeScalars.count ?? 0) <= 120 &&
                                (breakLocation.nonempty?.unicodeScalars.count ?? 0) <= 240
             if !validDetails {
@@ -163,7 +268,8 @@ struct PersonalPlanEditor: View {
                     stage(ScheduleItem(id: UUID().uuidString, scheduleId: scheduleID, performanceId: nil,
                                        userId: store.user?.id, itemType: "break",
                                        startTime: startTime, endTime: endTime,
-                                       breakName: breakName.nonempty, breakLocation: breakLocation.nonempty))
+                                       breakName: breakName.nonempty, breakLocation: breakLocation.nonempty,
+                                       marker: breakMarker))
                 }.disabled(!store.writable || !eligible || !validDetails)
                 if !eligible {
                     Text("Choose a break that overlaps the performance.").font(.caption).foregroundStyle(.secondary)
@@ -174,18 +280,30 @@ struct PersonalPlanEditor: View {
         }.environment(\.timeZone, FestivalClock.zone)
     }
 
-    private func canStage(type: String, start: String, end: String) -> Bool {
-        guard editing, let selectedItem else { return true }
-        return selectedItem.canReplace(withType: type, start: start, end: end)
+    private func canStage(type: String, start: String, end: String, performanceID: String? = nil) -> Bool {
+        guard editing || adjustingAttendance, let selectedItem else { return true }
+        let originalByID = Dictionary(uniqueKeysWithValues: original.map { ($0.id, $0) })
+        let affected = mode == .group ? original.filter { $0.sharesGroupEdit(with: selectedItem) } : [selectedItem]
+        return affected.allSatisfy { item in
+            let previous = originalByID[item.id] ?? item
+            if adjustingAttendance && previous.itemType == type && previous.performanceId == performanceID {
+                return true
+            }
+            return previous.canReplace(withType: type, start: start, end: end)
+        }
     }
 
     private func stage(_ item: ScheduleItem) {
         guard canStage(type: item.itemType, start: item.startTime, end: item.endTime) else { return }
         if editing {
-            guard let selectedItem, let index = draft.firstIndex(where: { $0.id == selectedItem.id }) else { return }
-            let replacement = selectedItem.replacing(with: item)
-            draft[index] = selectedItem.matchesPlanItem(replacement) ? selectedItem : replacement
+            stageAttendance(item)
             editing = false
+        } else if mode == .group {
+            var shared = ScheduleItem(id: item.id, scheduleId: item.scheduleId, performanceId: item.performanceId,
+                                      userId: nil, itemType: item.itemType, startTime: item.startTime,
+                                      endTime: item.endTime, breakName: item.breakName, breakLocation: item.breakLocation)
+            shared.marker = item.marker
+            draft.append(shared)
         } else {
             draft.append(item)
         }
@@ -198,50 +316,153 @@ struct PersonalPlanReviewView: View {
     let proposed: [ScheduleItem]
     var walkingMinutes = 15
     var onDone: (() -> Void)? = nil
+    var groupScheduleID: String? = nil
+    var groupRevision = 0
     @State private var saved = false
+    @State private var stale = false
+    @State private var walkingWarning: String?
+    private var isGroup: Bool { groupScheduleID != nil }
+    private var review: PersonalPlanReview {
+        PersonalPlanReview(original: original, proposed: proposed, performances: store.performances, walkingMinutes: walkingMinutes)
+    }
+
     var body: some View {
-        let review = PersonalPlanReview(original: original, proposed: proposed, performances: store.performances, walkingMinutes: walkingMinutes)
+        let review = review
+        let issues = isGroup ? groupTimingIssues() : review.issues
+        let needsOverride = isGroup ? walkingWarning != nil || issues.contains { !$0.overlap } : review.canSave(allowWalkingConflicts: true) && !review.canSave
+        let canSave = isGroup ? !review.removed.isEmpty || !review.added.isEmpty : review.canSave(allowWalkingConflicts: true)
         Screen {
-            StatusBanner(title: saved ? "Saved to my plan" : "My plan only · preview", message: "The group plan and your friends’ attendance stay unchanged.", symbol: "person.crop.circle")
             Eyebrow("Changes")
-            ForEach(review.removed) { item in
-                let adjusted = review.added.contains { $0.id == item.id && $0.performanceId == item.performanceId && item.performanceId != nil }
-                if !adjusted {
-                    Card { Label("Remove \(store.title(item))", systemImage: "minus.circle"); Text(detail(item)).font(.caption).foregroundStyle(.secondary) }
+            ForEach(review.removed) { before in
+                changeRow(before: before, after: review.added.first { $0.id == before.id })
+            }
+            ForEach(review.added.filter { added in !review.removed.contains { $0.id == added.id } }) { after in
+                changeRow(before: nil, after: after)
+            }
+            if !canSave && review.removed.isEmpty && review.added.isEmpty {
+                Text("No schedule changes.").foregroundStyle(.secondary)
+            }
+            if !issues.isEmpty {
+                Eyebrow("Timing")
+                ForEach(issues) { issue in
+                    StatusBanner(title: issue.overlap ? "Overlapping events" : "Not enough walking time",
+                                 message: timingMessage(issue), symbol: "exclamationmark.triangle")
                 }
             }
-            ForEach(review.added) { item in
-                let note = store.performance(item).flatMap { item.attendanceNote(for: $0) }
-                Card {
-                    Label(note == nil ? "Add \(store.title(item))" : "Attend \(store.title(item))", systemImage: note == nil ? "plus.circle" : "clock")
-                    Text(detail(item)).font(.caption).foregroundStyle(.secondary)
-                    if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
-                }
+            if let walkingWarning {
+                StatusBanner(title: "Walking time warning", message: walkingWarning, symbol: "exclamationmark.triangle")
             }
-            if review.removed.isEmpty && review.added.isEmpty { Text("No schedule changes.").foregroundStyle(.secondary) }
-            Eyebrow("Timing")
-            if review.issues.isEmpty { StatusBanner(title: "No timing problems found", message: "Using a \(walkingMinutes)-minute walking allowance between different stages.", symbol: "checkmark.circle") }
-            ForEach(review.issues) { issue in StatusBanner(title: issue.overlap ? "Overlapping events" : "Not enough walking time", message: "\(store.title(issue.first)) → \(store.title(issue.second)). \(max(0, issue.availableMinutes)) min available; \(issue.walkMinutes) min walking allowance.", symbol: "exclamationmark.triangle") }
-            if !saved {
-                let canSave = review.canSave(allowWalkingConflicts: true)
-                let needsOverride = canSave && !review.canSave
-                PrimaryButton(title: needsOverride ? "Save anyway" : "Save to my plan", enabled: store.writable && canSave) {
-                    Task { if await store.perform({ try await store.savePersonal(proposed, scheduleID: original.first?.scheduleId ?? proposed.first?.scheduleId) }) { saved = true } }
+            ForEach(meetupWarnings) { meetup in
+                StatusBanner(title: "Meetup during scheduled attendance",
+                             message: "\(meetup.title ?? meetup.location) · \(FestivalClock.time(meetup.meetupTime))",
+                             symbol: "person.2")
+            }
+            if stale {
+                StatusBanner(title: "Group schedule changed", message: "Reload the group schedule and review your changes again.", symbol: "arrow.clockwise")
+                Button("Reload group schedule") {
+                    Task {
+                        if await store.perform({ try await store.refresh() }) { finish() }
+                    }
+                }.disabled(!store.writable)
+            } else if saved {
+                Label(isGroup ? "Group plan updated" : "Your plan was updated", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(SetSyncStyle.accent)
+                Button("Done") { finish() }
+            } else {
+                PrimaryButton(title: needsOverride ? "Save with walking warnings" : isGroup ? "Save group plan" : "Save to my plan",
+                              enabled: store.writable && canSave) {
+                    save(allowWalkingConflicts: needsOverride)
                 }
-                if review.blockingIssues.contains(where: \.overlap) {
+                if !isGroup && review.blockingIssues.contains(where: \.overlap) {
                     Text("Resolve overlapping events before saving.").font(.caption).foregroundStyle(.secondary)
-                } else if needsOverride {
-                    Text("You may arrive late to some sets. You can still save this personal plan.").font(.caption).foregroundStyle(.secondary)
-                } else if !review.issues.isEmpty {
-                    Text("Existing walking conflicts can be fixed separately.").font(.caption).foregroundStyle(.secondary)
                 }
-            } else { Label("Your plan was updated", systemImage: "checkmark.circle.fill").foregroundStyle(SetSyncStyle.accent); Button("Done") { if let onDone { onDone() } else { dismiss() } } }
-        }.navigationTitle("Review change").navigationBarTitleDisplayMode(.inline)
+            }
+        }.navigationTitle("Review changes").navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder private func changeRow(before: ScheduleItem?, after: ScheduleItem?) -> some View {
+        Card {
+            if let before, let after {
+                let replaced = before.itemType != after.itemType || before.performanceId != after.performanceId
+                Label(replaced ? "Replace \(store.title(before)) with \(store.title(after))" : "Edit \(store.title(after))",
+                      systemImage: replaced ? "arrow.left.arrow.right" : "pencil")
+                Text("Before · " + detail(before)).font(.caption).foregroundStyle(.secondary)
+                Text("After · " + detail(after)).font(.caption).foregroundStyle(.secondary)
+                if before.marker != after.marker {
+                    let description = after.marker == nil ? "Map marker removed" : before.marker == nil ? "Map marker added" : "Map marker moved"
+                    Label(description, systemImage: "mappin").font(.caption)
+                }
+            } else if let item = before ?? after {
+                Label(before == nil ? "Add \(store.title(item))" : "Remove \(store.title(item))",
+                      systemImage: before == nil ? "plus.circle" : "minus.circle")
+                Text(detail(item)).font(.caption).foregroundStyle(.secondary)
+                if item.marker != nil { Label("Map marker", systemImage: "mappin").font(.caption) }
+            }
+        }
+    }
+
+    private var meetupWarnings: [Meetup] {
+        store.meetups.filter { meetup in
+            let going = store.meetupReplies[meetup.id] == "yes"
+            guard meetup.status == "planned", meetup.groupId == store.selectedGroupID,
+                  going || (isGroup && (meetup.acceptedCount ?? 0) > 0),
+                  let time = FestivalClock.date(meetup.meetupTime) else { return false }
+            return proposed.contains {
+                guard $0.itemType == "performance",
+                      (!isGroup || $0.userId == nil || (going && $0.userId == store.user?.id)),
+                      let start = FestivalClock.date($0.startTime), let end = FestivalClock.date($0.endTime)
+                else { return false }
+                return start <= time && time < end
+            }
+        }
+    }
+
+    private func groupTimingIssues() -> [TimingIssue] {
+        var seen = Set<String>()
+        return store.members.flatMap { member in
+            let before = original.filter { $0.userId == nil || $0.userId == member.userId }
+            let after = proposed.filter { $0.userId == nil || $0.userId == member.userId }
+            let previous = AppStore.issues(items: before, performances: store.performances, walkMinutes: walkingMinutes)
+            return AppStore.issues(items: after, performances: store.performances, walkMinutes: walkingMinutes).filter { issue in
+                !previous.contains { $0.id == issue.id && $0.overlap == issue.overlap && $0.availableMinutes <= issue.availableMinutes }
+            }
+        }.filter { seen.insert($0.id).inserted }
+    }
+
+    private func timingMessage(_ issue: TimingIssue) -> String {
+        let events = "\(store.title(issue.first)) → \(store.title(issue.second))"
+        guard !issue.overlap else { return events }
+        return "\(events) · \(max(0, issue.availableMinutes)) min available, \(issue.walkMinutes) min walking allowance"
+    }
+
+    private func save(allowWalkingConflicts: Bool) {
+        Task {
+            if await store.perform({
+                if let groupScheduleID {
+                    do {
+                        try await store.saveGroup(proposed, scheduleID: groupScheduleID, expectedRevision: groupRevision,
+                                                  allowWalkingConflicts: allowWalkingConflicts, walkingMinutes: walkingMinutes)
+                    } catch let error as APIError where error.code == "409" {
+                        stale = true
+                        return
+                    } catch let error as APIError where error.code == "422" && error.message.hasPrefix("Walking time warning:") {
+                        walkingWarning = String(error.message.dropFirst("Walking time warning: ".count))
+                        return
+                    }
+                } else {
+                    try await store.savePersonal(proposed, scheduleID: original.first?.scheduleId ?? proposed.first?.scheduleId)
+                }
+            }), !stale, walkingWarning == nil || allowWalkingConflicts { saved = true }
+        }
+    }
+
+    private func finish() {
+        if let onDone { onDone() } else { dismiss() }
     }
 
     private func detail(_ item: ScheduleItem) -> String {
-        [store.subtitle(item).nonempty, FestivalClock.range(item.startTime, item.endTime)]
-            .compactMap { $0 }.joined(separator: " · ")
+        let times = "\(FestivalClock.day(item.startTime)) · \(FestivalClock.range(item.startTime, item.endTime))"
+        return [store.subtitle(item).nonempty, times].compactMap { $0 }.joined(separator: " · ")
     }
 }
 struct TimingFixView: View {
