@@ -22,6 +22,16 @@ def migrate(db):
     festival_columns = {row["name"] for row in db.execute("PRAGMA table_info(festivals)")}
     if "timezone" not in festival_columns:
         db.execute("ALTER TABLE festivals ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'")
+    if "created_by" not in festival_columns:
+        db.execute("ALTER TABLE festivals ADD COLUMN created_by TEXT REFERENCES users(id)")
+    for table, additions in (
+        ("meetups", ("marker", "title")),
+        ("meetup_change_proposals", ("original_marker", "proposed_marker")),
+    ):
+        columns = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+        for column in additions:
+            if column not in columns:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
     # Group-added stages and performances. NULL group_id means a published
     # (seeded) row that every group at the festival sees.
     for table in ("stages", "performances"):

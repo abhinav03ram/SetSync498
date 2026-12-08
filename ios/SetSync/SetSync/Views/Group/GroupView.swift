@@ -174,7 +174,7 @@ struct AccountView: View {
                 Section { Text(store.user?.name ?? "").font(.headline); Text(store.user?.email ?? "").textSelection(.enabled) }
                 Section("On this phone") {
                     if let date = store.savedAt { Text("Saved \(date.formatted(date: .abbreviated, time: .shortened))") }
-                    Button("Save lineup and plan offline") { do { try store.saveOffline() } catch { store.errorMessage = error.localizedDescription } }.disabled(store.offline || store.busy)
+                    Button("Save lineup and plan offline") { Task { await store.perform { try await store.saveOffline() } } }.disabled(store.offline || store.busy)
                     Button("Open saved copy") { do { try store.openSavedCopy(); dismiss() } catch { store.errorMessage = error.localizedDescription } }.disabled(!store.hasSavedCopy)
                     if store.offline { Button("Reconnect") { Task { if await store.perform({ try await store.reconnect() }) { dismiss() } } } }
                     Text("Saved copies are read-only. Newer group changes may exist. Signing out removes the saved copy.").font(.caption)

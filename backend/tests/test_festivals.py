@@ -26,6 +26,7 @@ def test_routes_registered(client):
 
 
 def test_festival_create_read_and_persistence(client, db_path):
+    seed(db_path)
     as_user(client)
     created = client.post("/api/v1/festivals", json={"name": "Test Fest", "location": "Detroit", "start_date": "2027-06-01"})
     assert created.status_code == 200
@@ -37,7 +38,8 @@ def test_festival_create_read_and_persistence(client, db_path):
     assert festival["timezone"] == "UTC"
 
 
-def test_festival_timezone_is_stored_and_validated(client):
+def test_festival_timezone_is_stored_and_validated(client, db_path):
+    seed(db_path)
     as_user(client)
     created = client.post("/api/v1/festivals", json={"name": "West Fest", "timezone": "America/Los_Angeles"})
     assert created.status_code == 200

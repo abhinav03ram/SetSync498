@@ -7,7 +7,7 @@ def test_schema(db_path):
     with transaction(db_path) as db:
         assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        assert names == {'personal_schedule_snapshots', 'personal_schedule_revisions', 'meetup_change_proposals', 'meetup_proposal_votes', 'meetup_responses', 'schedules', 'stages', 'artist_preferences', 'schedule_options', 'schedule_items', 'meetups', 'spotify_connections', 'spotify_imported_artists', 'performances', 'scheduling_constraints', 'groups', 'festivals', 'group_members', 'invitations', 'users', 'artists'}
+        assert names == {'festival_maps', 'personal_schedule_snapshots', 'personal_schedule_revisions', 'meetup_change_proposals', 'meetup_proposal_votes', 'meetup_responses', 'schedules', 'stages', 'artist_preferences', 'schedule_options', 'schedule_items', 'meetups', 'spotify_connections', 'spotify_imported_artists', 'performances', 'scheduling_constraints', 'groups', 'festivals', 'group_members', 'invitations', 'users', 'artists'}
         with pytest.raises(sqlite3.IntegrityError):
             db.execute("INSERT INTO stages(id,festival_id,name,location) VALUES ('x','missing','stage',NULL)")
 

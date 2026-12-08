@@ -47,7 +47,7 @@ final class SetSyncTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("snapshot.json")
         let store = AppStore(repository: MockRepository(), cacheURL: url)
-        await store.start(); try store.saveOffline()
+        await store.start(); try await store.saveOffline()
         let restored = AppStore(repository: MockRepository(), cacheURL: url)
         try restored.openSavedCopy()
         XCTAssertTrue(restored.offline)

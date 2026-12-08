@@ -1,12 +1,42 @@
 import Foundation
+import CoreGraphics
+import CoreText
+import ImageIO
+import UniformTypeIdentifiers
 
 /// Stateful, explicitly selected demo service. Never used as an API error fallback.
 actor MockRepository: SetSyncRepository {
     nonisolated let isDemo = true
     private var tables: [String: [[String: Any]]] = DemoFixture.tables()
+    private var maps: [String: [FestivalMap]] = [DemoFixture.festivalID: [DemoFixture.sampleMap]]
+    func festivalMap(festivalID: String, revision: String?) async throws -> FestivalMap? {
+        if let revision { return maps[festivalID]?.first { $0.id == revision } }
+        return maps[festivalID]?.last
+    }
+    func uploadFestivalMap(festivalID: String, upload: MapImageUpload) async throws {
+        guard tables["festivals"]?.contains(where: {
+            $0["id"] as? String == festivalID && $0["created_by"] as? String == DemoFixture.userID
+        }) == true else { throw APIError(code: "demo", message: "Only the festival creator can upload its map.") }
+        maps[festivalID, default: []].append(FestivalMap(id: UUID().uuidString, festivalId: festivalID,
+                                                        contentType: upload.contentType, data: upload.data))
+        for index in tables["proposals", default: []].indices {
+            let proposal = tables["proposals"]![index]
+            let marker = self.marker(proposal["proposed_marker"])
+            if proposal["status"] as? String == "pending", marker != self.marker(proposal["original_marker"]),
+               maps[festivalID]?.contains(where: { $0.id == marker?.mapId }) == true {
+                tables["proposals"]![index]["is_current"] = false
+            }
+        }
+    }
+    private func marker(_ value: Any?) -> MapMarker? {
+        guard let value = value as? [String: Any],
+              let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
+        return try? APIClient.decoder().decode(MapMarker.self, from: data)
+    }
     func setToken(_ token: String?) {}
     func reset(_ scenario: DemoScenario) {
         tables = DemoFixture.tables()
+        maps = [DemoFixture.festivalID: [DemoFixture.sampleMap]]
         if scenario == .noGroup { tables["groups"] = []; tables["members"] = []; tables["schedules"] = []; tables["meetups"] = []; tables["proposals"] = []; return }
         if scenario == .noPlan { tables["schedules"] = []; tables["meetups"] = []; tables["proposals"] = []; return }
         if scenario == .walking || scenario == .overlap {
@@ -97,7 +127,7 @@ actor MockRepository: SetSyncRepository {
         }
         if r.path == "users/me" { return tables["users"]![0] }
         if r.path == "festivals" {
-            if r.method == "POST" { var row = body; row["id"] = id; tables["festivals", default: []].append(row); return row }
+            if r.method == "POST" { var row = body; row["id"] = id; row["created_by"] = DemoFixture.userID; tables["festivals", default: []].append(row); return row }
             return tables["festivals"]!
         }
         if parts.first == "festivals", parts.count >= 2 {
@@ -224,6 +254,7 @@ actor MockRepository: SetSyncRepository {
                 if votes[voter]["response"] as? String == response { return proposal }
                 throw fail("Proposal already resolved")
             }
+            guard proposal["is_current"] as? Bool == true else { throw fail("The map or meetup changed. Create a new proposal.") }
             guard votes[voter]["response"] as? String == "pending" else { throw fail("Vote already submitted") }
             votes[voter]["response"] = response; votes[voter]["responded_at"] = now; votes[voter]["note"] = body["note"] ?? NSNull()
             proposal["votes"] = votes
@@ -233,6 +264,7 @@ actor MockRepository: SetSyncRepository {
                 if let meetup = tables["meetups"]?.firstIndex(where: { $0["id"] as? String == proposal["meetup_id"] as? String }) {
                     tables["meetups"]![meetup]["location"] = proposal["proposed_location"]
                     tables["meetups"]![meetup]["meetup_time"] = proposal["proposed_meetup_time"]
+                    tables["meetups"]![meetup]["marker"] = proposal["proposed_marker"]
                 }
             }
             proposal["is_current"] = proposal["status"] as? String == "pending"
@@ -342,18 +374,44 @@ actor MockRepository: SetSyncRepository {
             if parts.last == "suggest-schedules" { let options = try DemoFixture.options(group: group); tables["options"] = options; return ["options": options] }
             return ["explanation": "The two full sets overlap. Keep your higher-priority set and choose the later Echo performance. Walking estimates are approximate; published performance times stay unchanged."]
         case "meetups":
+            let festivalID = try one("groups", "id", group)["festival_id"] as! String
+            if let pin = marker(body["marker"]), pin.mapId != maps[festivalID]?.last?.id
+                || !(0...1).contains(pin.x) || !(0...1).contains(pin.y) {
+                throw fail("Select a marker on the current festival map.")
+            }
             if parts.last == "proposals", parts.count == 5 {
                 let meetup = try one("meetups", "id", parts[3])
-                guard !tables["proposals", default: []].contains(where: { $0["meetup_id"] as? String == parts[3] && $0["status"] as? String == "pending" }) else { throw fail("A proposal is already pending") }
+                guard meetup["group_id"] as? String == group, meetup["status"] as? String == "planned" else {
+                    throw fail("Meetup unavailable")
+                }
+                let originalMarker = meetup["marker"] ?? NSNull()
+                let proposedMarker = body["marker"] ?? originalMarker
+                guard !tables["proposals", default: []].contains(where: { $0["meetup_id"] as? String == parts[3] && $0["status"] as? String == "pending" && $0["is_current"] as? Bool == true }) else { throw fail("A proposal is already pending") }
                 let location = body["location"] as? String ?? meetup["location"] as! String
                 let time = body["meetup_time"] as? String ?? meetup["meetup_time"] as! String
-                guard location != meetup["location"] as? String || time != meetup["meetup_time"] as? String else { throw fail("Propose a different time or place") }
+                guard location != meetup["location"] as? String || time != meetup["meetup_time"] as? String || marker(originalMarker) != marker(proposedMarker) else { throw fail("Propose a different time or place") }
                 let votes: [[String: Any]] = rows("members", "group_id", group).map { member in
                     let user = member["user_id"] as! String
                     return ["user_id": user, "user_name": DemoFixture.people[user] ?? "Member", "response": user == DemoFixture.userID ? "accepted" : "pending", "note": NSNull(), "responded_at": user == DemoFixture.userID ? now as Any : NSNull()]
                 }
-                let proposal: [String: Any] = ["id": id, "group_id": group, "meetup_id": parts[3], "proposed_by": DemoFixture.userID, "proposed_by_name": "Alex", "original_location": meetup["location"]!, "original_meetup_time": meetup["meetup_time"]!, "proposed_location": location, "proposed_meetup_time": time, "is_current": true, "status": "pending", "created_at": now, "resolved_at": NSNull(), "votes": votes]
-                tables["proposals", default: []].append(proposal); return proposal
+                var proposal: [String: Any] = ["id": id, "group_id": group, "meetup_id": parts[3], "proposed_by": DemoFixture.userID, "proposed_by_name": "Alex", "original_location": meetup["location"]!, "original_meetup_time": meetup["meetup_time"]!, "original_marker": originalMarker, "proposed_marker": proposedMarker, "proposed_location": location, "proposed_meetup_time": time, "is_current": true, "status": "pending", "created_at": now, "resolved_at": NSNull(), "votes": votes]
+                for index in tables["proposals", default: []].indices {
+                    if tables["proposals"]![index]["meetup_id"] as? String == parts[3],
+                       tables["proposals"]![index]["status"] as? String == "pending" {
+                        tables["proposals"]![index]["status"] = "superseded"
+                        tables["proposals"]![index]["resolved_at"] = now
+                    }
+                }
+                if votes.count == 1, let index = tables["meetups"]?.firstIndex(where: { $0["id"] as? String == parts[3] }) {
+                    tables["meetups"]![index]["location"] = location
+                    tables["meetups"]![index]["meetup_time"] = time
+                    tables["meetups"]![index]["marker"] = proposedMarker
+                    proposal["status"] = "accepted"
+                    proposal["resolved_at"] = now
+                    proposal["is_current"] = false
+                }
+                tables["proposals", default: []].append(proposal)
+                return proposal
             }
             if parts.count == 3 {
                 if r.method == "POST" { var row = body; row["id"] = id; row["group_id"] = group; row["created_by"] = DemoFixture.userID; row["status"] = "planned"; tables["meetups", default: []].append(row); return row }
@@ -370,6 +428,38 @@ actor MockRepository: SetSyncRepository {
 enum DemoFixture {
     static func id(_ n: Int) -> String { String(format: "00000000-0000-0000-0000-%012x", n) }
     static let userID = id(1), festivalID = id(10), groupID = id(50), scheduleID = id(60)
+    static let mapID = id(500)
+    static let sampleMap: FestivalMap = {
+        let width = 800, height = 500
+        let canvas = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                               bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                               bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        canvas.setFillColor(red: 0.88, green: 0.94, blue: 0.85, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        canvas.setStrokeColor(red: 0.98, green: 0.96, blue: 0.84, alpha: 1)
+        canvas.setLineWidth(34)
+        canvas.move(to: CGPoint(x: 125, y: 90))
+        canvas.addCurve(to: CGPoint(x: 660, y: 385), control1: CGPoint(x: 270, y: 310), control2: CGPoint(x: 460, y: 135))
+        canvas.strokePath()
+        let sites: [(CGFloat, CGFloat, String)] = [
+            (120, 90, "Main Entrance"), (320, 225, "Fountain"), (560, 340, "Grove Stage"), (660, 415, "Main Stage")
+        ]
+        for (x, y, title) in sites {
+            canvas.setFillColor(red: 0.24, green: 0.39, blue: 0.31, alpha: 1)
+            canvas.fillEllipse(in: CGRect(x: x - 18, y: y - 18, width: 36, height: 36))
+            canvas.textPosition = CGPoint(x: x - 55, y: y - 48)
+            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(
+                string: title, attributes: [
+                    NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica-Bold" as CFString, 24, nil)
+                ]
+            )), canvas)
+        }
+        let data = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, canvas.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(destination))
+        return FestivalMap(id: mapID, festivalId: festivalID, contentType: "image/png", data: data as Data)
+    }()
     static let artists = Dictionary(uniqueKeysWithValues: ["Nova", "Echo", "Lumen", "Vale", "Kestrel", "Harbor", "Mira Sol"].enumerated().map { (id(30 + $0.offset), $0.element) })
     static let stages = [id(20): "Main Stage", id(21): "Grove Stage", id(22): "Forest Stage"]
     static let people = [id(1): "Alex", id(2): "Sam", id(3): "Jordan", id(4): "Daniel"]
@@ -397,7 +487,7 @@ enum DemoFixture {
         let performances: [[String: Any]] = performanceInfo.enumerated().map { index, p in ["id": id(40+index), "festival_id": festivalID, "artist_id": id(p.0), "stage_id": id(p.1), "start_time": timestamp(p.2), "end_time": timestamp(p.3), "artist_name": artists[id(p.0)]!, "stage_name": stages[id(p.1)]!] }
         return [
             "users": people.sorted { $0.key < $1.key }.map { ["id": $0.key, "name": $0.value, "email": $0.value.lowercased()+"@example.com", "created_at": now] },
-            "festivals": [["id": festivalID, "name": "Electric Forest", "location": "Rothbury, MI · fictional sample lineup", "start_date": "2026-11-13", "end_date": "2026-11-14", "timezone": "America/Detroit"]],
+            "festivals": [["id": festivalID, "created_by": userID, "name": "Electric Forest", "location": "Rothbury, MI · fictional sample lineup", "start_date": "2026-11-13", "end_date": "2026-11-14", "timezone": "America/Detroit"]],
             "performances": performances,
             "stages": stages.sorted { $0.key < $1.key }.map { ["id": $0.key, "festival_id": festivalID, "name": $0.value, "location": NSNull()] },
             "artists": artists.sorted { $0.key < $1.key }.map { ["id": $0.key, "name": $0.value, "spotify_id": NSNull()] },
@@ -405,8 +495,8 @@ enum DemoFixture {
             "members": people.sorted { $0.key < $1.key }.map { ["group_id": groupID, "user_id": $0.key, "joined_at": now, "name": $0.value] },
             "preferences": [31,33,36].map { ["id": id(100+$0), "group_id": groupID, "user_id": userID, "artist_id": id($0), "priority": "must_see"] },
             "schedules": [["id": scheduleID, "group_id": groupID, "name": "Saturday together", "created_by": userID, "created_at": now, "is_active": true, "items": planItems(schedule: scheduleID)]],
-            "meetups": [["id": id(90), "group_id": groupID, "location": "Fountain — east side", "meetup_time": timestamp("20:00"), "created_by": id(2), "status": "planned"]],
-            "proposals": [["id": id(300), "group_id": groupID, "meetup_id": id(90), "proposed_by": id(2), "proposed_by_name": "Sam", "original_location": "Fountain — east side", "original_meetup_time": timestamp("20:00"), "proposed_location": "Main Entrance", "proposed_meetup_time": timestamp("20:30"), "is_current": true, "status": "pending", "created_at": now, "resolved_at": NSNull(), "votes": people.keys.sorted().map { user -> [String: Any] in ["user_id": user, "user_name": people[user]!, "response": user == id(2) ? "accepted" : "pending", "note": NSNull(), "responded_at": user == id(2) ? now as Any : NSNull()] }]],
+            "meetups": [["id": id(90), "title": "Dinner Reunion", "marker": ["map_id": mapID, "x": 0.40, "y": 0.55], "group_id": groupID, "location": "Fountain — east side", "meetup_time": timestamp("20:00"), "created_by": id(2), "status": "planned"]],
+            "proposals": [["id": id(300), "group_id": groupID, "meetup_id": id(90), "proposed_by": id(2), "proposed_by_name": "Sam", "original_marker": ["map_id": mapID, "x": 0.40, "y": 0.55], "proposed_marker": ["map_id": mapID, "x": 0.15, "y": 0.82], "original_location": "Fountain — east side", "original_meetup_time": timestamp("20:00"), "proposed_location": "Main Entrance", "proposed_meetup_time": timestamp("20:30"), "is_current": true, "status": "pending", "created_at": now, "resolved_at": NSNull(), "votes": people.keys.sorted().map { user -> [String: Any] in ["user_id": user, "user_name": people[user]!, "response": user == id(2) ? "accepted" : "pending", "note": NSNull(), "responded_at": user == id(2) ? now as Any : NSNull()] }]],
             "invitations": [], "options": [], "constraints": []
         ]
     }

@@ -32,6 +32,7 @@ struct PlanView: View {
                             Button("Review proposal") { selectedProposal = proposal }
                         }
                     }
+                NavigationLink { ReunionMapView() } label: { Label("Reunion Map", systemImage: "map") }
                 if store.activeSchedule == nil {
                     Card {
                         EmptyState(symbol: "sparkles", title: "Your best day starts here", message: "Generate options from everyone’s preferences, or describe what you need first.")
@@ -104,7 +105,7 @@ struct PlanView: View {
         }
         Button { describe = true } label: { Label("Describe", systemImage: "sparkles") }.disabled(!store.writable)
         Button { generate() } label: { Label("Compare", systemImage: "rectangle.split.2x1") }.disabled(!store.writable)
-        Button { do { try store.saveOffline() } catch { store.errorMessage = error.localizedDescription } } label: { Label("Save offline", systemImage: "arrow.down.circle") }.disabled(store.offline || store.busy)
+        Button { Task { await store.perform { try await store.saveOffline() } } } label: { Label("Save offline", systemImage: "arrow.down.circle") }.disabled(store.offline || store.busy)
     }
     private func generate() { Task { if await store.perform({ try await store.generate() }) { options = true } } }
 }

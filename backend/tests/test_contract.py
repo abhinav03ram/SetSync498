@@ -32,9 +32,12 @@ def test_protected_operations_require_authentication(client):
                 if parameter["in"] == "path": url = url.replace("{"+parameter["name"]+"}", value)
                 else: params[parameter["name"]] = value
             kwargs = {"params": params}
-            if "requestBody" in operation:
-                kwargs["json"] = example(operation["requestBody"]["content"]["application/json"]["schema"])
+            content = operation.get("requestBody", {}).get("content", {})
+            if "application/json" in content:
+                kwargs["json"] = example(content["application/json"]["schema"])
+            elif content:
+                kwargs.update(content=b"sample image body", headers={"Content-Type": next(iter(content))})
             response = client.request(method, url, **kwargs)
             assert response.status_code == 401, (method, url, response.text)
             count += 1
-    assert count == 57
+    assert count == 59

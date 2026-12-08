@@ -5,6 +5,7 @@ struct APIRequest: Sendable {
     var method = "GET"
     var query: [String: String] = [:]
     var body: Data?
+    var contentType = "application/json"
     init(_ path: String, method: String = "GET", query: [String: String] = [:], body: Data? = nil) {
         self.path = path; self.method = method; self.query = query; self.body = body
     }
@@ -23,6 +24,11 @@ actor APIClient {
     }
     func setToken(_ value: String?) { token = value }
     func execute<T: Decodable & Sendable>(_ endpoint: APIRequest) async throws -> T {
+        let (data, _) = try await send(endpoint)
+        if T.self == EmptyResponse.self { return EmptyResponse() as! T }
+        return try Self.decoder().decode(T.self, from: data)
+    }
+    func send(_ endpoint: APIRequest) async throws -> (Data, HTTPURLResponse) {
         if let error = configuration.configurationError { throw APIError(code: "configuration", message: error) }
         let url = configuration.baseURL.appendingPathComponent(endpoint.path)
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
@@ -32,15 +38,14 @@ actor APIClient {
         request.timeoutInterval = 30
         request.httpMethod = endpoint.method; request.httpBody = endpoint.body
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if endpoint.body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        if endpoint.body != nil { request.setValue(endpoint.contentType, forHTTPHeaderField: "Content-Type") }
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else {
             throw (try? Self.decoder().decode(APIError.self, from: data)) ?? APIError(code: String(http.statusCode), message: HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
         }
-        if T.self == EmptyResponse.self { return EmptyResponse() as! T }
-        return try Self.decoder().decode(T.self, from: data)
+        return (data, http)
     }
     func request<T: Decodable & Sendable>(_ path: String, method: String = "GET", body: Data? = nil) async throws -> T {
         try await execute(APIRequest(path, method: method, body: body))

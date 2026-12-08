@@ -3,9 +3,14 @@ struct FestivalDataView: View {
     @Environment(AppStore.self) private var store
     @State private var day = ""
     @State private var add = false
+    @State private var managingMap: Festival?
     var body: some View {
         Screen {
             FestivalHeader()
+            if let festival = store.festival, festival.createdBy == store.user?.id, !store.offline {
+                Button("Manage festival map", systemImage: "map") { managingMap = festival }
+                    .disabled(!store.writable)
+            }
             if store.canAddPerformances { Eyebrow("Your group’s lineup") }
             if !store.days.isEmpty {
                 Picker("Day", selection: $day) { Text("All days").tag(""); ForEach(store.days, id: \.self) { Text($0).tag($0) } }.pickerStyle(.menu)
@@ -21,6 +26,7 @@ struct FestivalDataView: View {
             }
         }.navigationTitle("Festival data").navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $add) { PerformanceForm() }
+            .sheet(item: $managingMap) { FestivalMapManagementView(festival: $0) }
     }
 }
 struct PerformanceForm: View {

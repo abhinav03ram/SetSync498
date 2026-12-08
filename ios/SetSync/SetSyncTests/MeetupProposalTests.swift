@@ -37,7 +37,7 @@ final class MeetupProposalTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("snapshot.json")
         let store = AppStore(repository: MockRepository(), cacheURL: url); await store.start()
-        try store.saveOffline(); try store.openSavedCopy()
+        try await store.saveOffline(); try store.openSavedCopy()
         XCTAssertFalse(store.meetupProposals.isEmpty)
         do { try await store.respondToProposal(store.meetupProposals[0], accept: false); XCTFail("Offline voting must fail") } catch {}
         XCTAssertEqual(store.meetupProposals[0].status, "pending")

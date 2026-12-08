@@ -15,6 +15,7 @@ struct Festival: Codable, Identifiable, Sendable {
     let endDate: String?
     /// IANA zone where the festival takes place, e.g. "America/Detroit". Optional so older saved copies still decode.
     let timezone: String?
+    var createdBy: String? = nil
 }
 
 struct Stage: Codable, Identifiable, Sendable {
@@ -121,6 +122,8 @@ struct SchedulingConstraint: Codable, Identifiable, Sendable {
 }
 
 struct Meetup: Codable, Identifiable, Sendable {
+    var marker: MapMarker? = nil
+    var title: String? = nil
     let id: String
     let groupId: String
     let location: String
@@ -194,6 +197,8 @@ struct LoginRequest: Codable, Sendable {
 }
 
 struct MeetupCreateRequest: Codable, Sendable {
+    var marker: MapMarker? = nil
+    var title: String? = nil
     let location: String
     let meetupTime: String
 }
@@ -302,6 +307,8 @@ struct MeetupProposalVote: Codable, Sendable {
     let respondedAt: String?
 }
 struct MeetupChangeProposal: Codable, Identifiable, Sendable {
+    var originalMarker: MapMarker? = nil
+    var proposedMarker: MapMarker? = nil
     let id: String
     let groupId: String
     let meetupId: String
@@ -317,9 +324,20 @@ struct MeetupChangeProposal: Codable, Identifiable, Sendable {
     let votes: [MeetupProposalVote]
     let isCurrent: Bool
 }
-struct MeetupProposalCreateRequest: Codable, Sendable {
+struct MeetupProposalCreateRequest: Encodable, Sendable {
     let location: String?
     let meetupTime: String?
+    var marker: MapMarker? = nil
+    var changesMarker = false
+
+    private enum CodingKeys: String, CodingKey { case location, meetupTime, marker }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encodeIfPresent(location, forKey: .location)
+        try values.encodeIfPresent(meetupTime, forKey: .meetupTime)
+        if changesMarker { try values.encode(marker, forKey: .marker) }
+    }
 }
 struct MeetupProposalResponseRequest: Codable, Sendable {
     let response: String
