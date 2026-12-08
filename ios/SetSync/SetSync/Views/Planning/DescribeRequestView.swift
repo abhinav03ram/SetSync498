@@ -38,7 +38,7 @@ struct ConstraintReviewView: View {
     @State private var showOptions = false
     @State private var objective: ScheduleObjective?
     struct ConstraintDraft: Identifiable {
-        var id = UUID(); var type: String; var parameters: String
+        var id = UUID(); var type: String; var parameters: String; var replacesId: String? = nil
     }
     private var valid: Bool { !edits.isEmpty && edits.allSatisfy { $0.type.nonempty != nil && (try? JSONSerialization.jsonObject(with: Data($0.parameters.utf8))) is [String: Any] } }
     var body: some View {
@@ -48,6 +48,10 @@ struct ConstraintReviewView: View {
             ForEach($edits) { $edit in
                 Card {
                     Text(edit.type.replacingOccurrences(of: "_", with: " ").capitalized).font(.headline)
+                    if edit.replacesId != nil {
+                        Label("Replaces your earlier \(edit.type.replacingOccurrences(of: "_", with: " ")) input", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     ConstraintParameterEditor(parameters: $edit.parameters)
                 }.disabled(workflow.started)
             }
@@ -55,14 +59,15 @@ struct ConstraintReviewView: View {
             ScheduleObjectivePicker(selection: $objective)
             PrimaryButton(title: workflow.started && !workflow.generated ? "Retry generating options" : "Generate options", symbol: "sparkles", enabled: store.writable && (workflow.started || valid)) {
                 Task {
-                    let inputs = edits.map { ConstraintCreateRequest(userId: appliesToGroup ? nil : store.user?.id, type: $0.type, parametersJson: $0.parameters) }
+                    let inputs = edits.map { ConstraintCreateRequest(userId: appliesToGroup ? nil : store.user?.id, type: $0.type, parametersJson: $0.parameters,
+                                                                     replacesId: appliesToGroup ? nil : $0.replacesId) }
                     if await store.perform({ try await workflow.generate(store: store, inputs: inputs, objective: objective) }) { showOptions = true }
                 }
             }
             if workflow.started { Button("Edit reviewed inputs") { Task { await store.perform { try await workflow.editInputs(store: store) } } }.disabled(!store.writable) }
             Text(workflow.started ? "Inputs saved. Your plan stays unchanged until you apply an option." : "Uses these reviewed inputs to create schedule options. Your plan changes only when you apply an option.").font(.caption).foregroundStyle(.secondary)
         }.navigationTitle("Review interpretation").navigationBarTitleDisplayMode(.inline)
-            .onAppear { if edits.isEmpty { edits = parsed.constraints.map { ConstraintDraft(type: $0.type, parameters: $0.parametersJson) } } }
+            .onAppear { if edits.isEmpty { edits = parsed.constraints.map { ConstraintDraft(type: $0.type, parameters: $0.parametersJson, replacesId: $0.replacesId) } } }
             .navigationDestination(isPresented: $showOptions) { ScheduleOptionsContent(onApplied: onApplied) }
     }
 }

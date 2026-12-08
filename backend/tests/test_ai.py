@@ -338,13 +338,17 @@ def test_coordinator_proposes_a_constraint_and_the_engine_runs_again(client, log
     assert message["content"] == f"Tradeoff 1: {LATE_TO_VALE}"
 
     # The engine ran again with that constraint, owned by the member who had the tradeoff.
-    adjusted = [details for details in details_of(response) if "explanation" in details]
+    adjusted = [details for details in details_of(response) if "ai_adjustment" in details]
     assert len(adjusted) == 1
     plan = adjusted[0]
     assert {"user_id": CREATOR, "type": "max_walking_time", "parameters": {"max_minutes": 0}} in plan["constraints_applied"]
     # The new plan has no tradeoffs left, and its explanation carries the coordinator's reason.
     assert all(member["tradeoffs"] == [] for member in plan["members"])
-    assert plan["explanation"] == f"AI adjusted this plan: Staying at one stage means nobody is late. {plan['summary']}"
+    assert plan["explanation"].startswith(f"AI adjusted this plan: Staying at one stage means nobody is late. {plan['summary']}")
+    # The coordinator's constraint is a preview: it is marked as such and was never saved.
+    organizer = plan["changes"][CREATOR]["requirements"]
+    assert {"type": "max_walking_time", "text": "No walk is longer than 0 min.", "hard": True, "preview_only": True} in organizer
+    assert client.get(CONSTRAINTS).json() == []
     # With nothing left to fix, the loop stops without asking the coordinator again.
     assert len(llm.sent) == 2
 
@@ -360,7 +364,7 @@ def test_adjustment_that_does_not_help_is_dropped(client, login, llm):
     assert response.status_code == 200
     for details in details_of(response):
         assert details["constraints_applied"] == []
-        assert "explanation" not in details
+        assert "ai_adjustment" not in details
     assert len(llm.sent) == 2
 
 
@@ -381,13 +385,13 @@ def test_coordinator_failure_still_returns_the_options(client, login, llm, monke
     assert len(options) == 2
     for details in options:
         assert details["constraints_applied"] == []
-        assert "explanation" not in details
+        assert "ai_adjustment" not in details
 
 
 # ---------------------------------------------------------------- what a generated option changes
 
 def explained_options(db_path):
-    """What Agent 4's generate route returns once it calls explain_changes: options for the saved constraints, explained."""
+    """Options for the saved constraints, explained for MEMBER the way both generate routes do it."""
     with transaction(db_path) as db:
         options = generate_schedule_options(GROUP, db=db)
         options = explain_changes(db, GROUP, MEMBER, options)
@@ -405,16 +409,30 @@ def test_option_explains_what_changes_on_my_schedule(client, login, db_path):
     client.post(CONSTRAINTS, json=constraint("excluded_artist", {"artist_id": KESTREL}))
     balanced, together = explained_options(db_path)
     assert balanced["explanation"].startswith(balanced["summary"])
-    assert "this plan adds nothing and drops Kestrel (Grove, 11:00-12:00)." in balanced["explanation"]
-    assert "adds Vale (Canopy, 10:00-11:00), Harbor (Canopy, 11:00-12:00)" in together["explanation"]
-    assert "drops Lumen (Grove, 10:00-11:00), Kestrel (Grove, 11:00-12:00)." in together["explanation"]
+    assert "Compared with the applied group plan, this plan removes Kestrel (Grove, 11:00-12:00) (excluded artist)." in balanced["explanation"]
+    mine = balanced["changes"][MEMBER]
+    assert mine["baseline"] == "applied_plan"
+    assert [(v["performance_id"], v["reason"]) for v in mine["removed"]] == [(uid(44), "excluded artist")]
+    assert mine["added"] == mine["replaced"] == mine["adjusted"] == []
+    assert {"type": "excluded_artist", "text": "Avoids Kestrel, as requested.", "hard": True, "preview_only": False} in mine["requirements"]
+
+    # A set that keeps its slot but moves to another stage is a replacement, not an add and a drop.
+    pairs = [(r["removed"]["artist_name"], r["added"]["artist_name"]) for r in together["changes"][MEMBER]["replaced"]]
+    assert pairs == [("Lumen", "Vale"), ("Kestrel", "Harbor")]
+    # Mira Sol stays, but the walk from Canopy makes the member arrive later: an attendance change.
+    mira, = together["changes"][MEMBER]["adjusted"]
+    assert (mira["artist_name"], mira["before"]["text"], mira["after"]["text"]) == ("Mira Sol", "12:00-13:00", "12:10-13:00")
+    assert mira["reason"] == "after the 10-minute walk from Canopy"
+    # Every member gets an entry, so the explanation survives a reload by anyone in the group.
+    assert set(together["changes"]) == {uid(1), uid(2), uid(3), uid(4)}
 
 
-def test_option_without_a_current_schedule_lists_every_set_as_added(client, login, db_path):
+def test_option_without_a_current_schedule_is_a_first_plan(client, login, db_path):
     login(MEMBER)
     balanced = explained_options(db_path)[0]
-    assert "adds Nova (Grove, 09:00-10:00), Lumen (Grove, 10:00-11:00)" in balanced["explanation"]
-    assert "and drops nothing." in balanced["explanation"]
+    mine = balanced["changes"][MEMBER]
+    assert mine["baseline"] == "none" and mine["added"] == [] and mine["removed"] == []
+    assert "No plan has been applied yet, so this is a first plan with 4 sets." in balanced["explanation"]
 
 
 def test_required_artist_outranks_an_overlapping_soft_must_see(client, login, db_path):
@@ -438,12 +456,16 @@ def test_explain_overlap_without_an_alternative(client, login):
     login(MEMBER)
     response = explain(client, [NOVA_SET, ECHO_SET])
     assert response.status_code == 200
-    text = response.json()["explanation"]
+    body = response.json()
+    assert body["schedule_source"] == "selected_performances"
+    conflict, = body["conflicts"]
+    assert conflict["type"] == "overlap" and conflict["overlap_minutes"] == 60
     # Seeded sets start at 14:00 UTC, which is 09:00 at the (Detroit) festival.
-    assert "Echo (Canopy, 09:00-10:00) and Nova (Grove, 09:00-10:00) overlap by 60 min." in text
-    # Nothing else plays during that hour, so the explanation says there is no alternative.
-    assert "If you keep Nova, no other set fits in place of Echo." in text
-    assert "If you keep Echo, no other set fits in place of Nova." in text
+    assert conflict["message"] == "Echo at Canopy (09:00-10:00) and Nova at Grove (09:00-10:00) overlap for 60 min."
+    # Half of each set plus the walk does not fit, and nothing else plays then: no alternative.
+    assert conflict["recommendations"] == []
+    assert conflict["no_alternative_reason"].startswith("No suitable alternative")
+    assert body["explanation"].splitlines() == [conflict["message"], conflict["no_alternative_reason"]]
 
 
 def test_explain_overlap_recommends_a_later_set(client, login, db_path):
@@ -452,26 +474,40 @@ def test_explain_overlap_recommends_a_later_set(client, login, db_path):
     with transaction(db_path) as db:
         db.execute("INSERT INTO performances(id,festival_id,artist_id,stage_id,start_time,end_time) VALUES (?,?,?,?,?,?)", (extra_set, uid(10), LUMEN, GROVE, "2026-11-12T14:30:00+00:00", "2026-11-12T15:30:00+00:00"))
     login(MEMBER)
-    text = explain(client, [NOVA_SET, extra_set]).json()["explanation"]
-    assert "Nova (Grove, 09:00-10:00) and Lumen (Grove, 09:30-10:30) overlap by 30 min." in text
-    assert "To keep Nova, you could swap Lumen for Lumen (Grove, 10:00-11:00)." in text
+    conflict, = explain(client, [NOVA_SET, extra_set]).json()["conflicts"]
+    assert conflict["message"] == "Nova at Grove (09:00-10:00) and Lumen at Grove (09:30-10:30) overlap for 30 min."
+    found = {r["kind"]: r for r in conflict["recommendations"]}
+    # Same stage, so no walk: either partial attendance keeps both sets.
+    assert found["leave_earlier"]["message"].startswith("Leave Nova at 09:30 instead of 10:00.")
+    assert found["arrive_later"]["message"] == "Arrive at Lumen at 10:00 instead of 09:30, after Nova ends."
+    # Lumen's other set is an alternative time for the same artist.
+    later = found["other_set_same_artist"]
+    assert later["message"] == "See Lumen at Grove, 10:00-11:00 instead, and keep Nova."
+    assert later["changes"][0]["performance_id"] == LUMEN_SET and later["changes"][0]["replaced_performance_id"] == extra_set
 
 
 def test_explain_stage_change_recommends_an_alternative(client, login):
     login(MEMBER)
-    text = explain(client, [VALE_SET, NOVA_SET]).json()["explanation"]
-    assert "Going from Grove to Canopy after Nova leaves 0 min to walk." in text
+    conflict, = explain(client, [VALE_SET, NOVA_SET]).json()["conflicts"]
+    assert conflict["type"] == "walking"
+    assert (conflict["available_minutes"], conflict["required_walk_minutes"], conflict["shortfall_minutes"]) == (0, 10, 10)
+    assert conflict["message"] == ("You leave Nova at Grove at 10:00, and Vale at Canopy starts at 10:00. "
+                                   "That leaves 0 min to walk, but the walk takes 10 min (10 min short).")
+    messages = [r["message"] for r in conflict["recommendations"]]
+    assert "Arrive at Vale at 10:10 instead of 10:00, after the 10-minute walk from Grove." in messages
+    assert "Leave Nova at 09:50 instead of 10:00. That leaves the 10-minute walk to Canopy for Vale at 10:00." in messages
     # Lumen plays on Nova's stage during Vale's hour, so swapping Vale for it needs no walk.
-    assert "To keep Nova, you could swap Vale for Lumen (Grove, 10:00-11:00)." in text
-    # The only other set during Nova's hour is Echo, which this member marked skip.
-    assert "If you keep Vale, no other set fits in place of Nova." in text
+    assert "Keep Nova and swap Vale for Lumen (Grove, 10:00-11:00, interested)." in messages
+    # Echo, the only other set during Nova's hour, is marked skip by this member and is not offered.
+    assert not any("Echo" in message for message in messages)
 
 
 def test_explain_no_conflict(client, login):
     login(MEMBER)
     # Same stage, back to back: nothing to explain and nothing to recommend.
-    text = explain(client, [NOVA_SET, LUMEN_SET]).json()["explanation"]
-    assert text == "No conflicts found: these performances don't overlap and need no walk between stages."
+    body = explain(client, [NOVA_SET, LUMEN_SET]).json()
+    assert body["explanation"] == "No conflicts found: these performances don't overlap and need no walk between stages."
+    assert body["conflicts"] == []
 
 
 def test_ai_routes_require_membership(client, login, llm):
