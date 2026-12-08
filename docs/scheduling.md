@@ -24,9 +24,11 @@ Shared rows have `schedule_items.is_personal = 0`. A shared row without a user I
 
 Personal rows have `is_personal = 1`. A member without a snapshot inherits group-wide entries and their assigned split entries. The first personal save creates an authoritative snapshot of the member's submitted items. This includes an intentionally empty snapshot. Shared agenda edits never alter it. Personal history is scoped to the authenticated caller.
 
+Group attendance combines every member's effective personal plan. It is read-only and computed on each read, so no table stores it. Each performance or break that at least one member attends becomes one entry, with `attendee_ids` in membership order. Performances match on `performance_id`, and breaks match on name, location and exact times. An entry nobody attends is omitted. An entry that exists only in personal plans is included with `is_inherited = false`. A shared entry keeps its shared row's ID, which lets the organizer's editor open it. Its times span the earliest arrival to the latest departure among its attendees. Personal saves never change the shared rows; they only change attendance.
+
 ### Shared agenda API
 
-- `GET /api/v1/groups/{group_id}/schedules/{schedule_id}` returns the shared items and revision.
+- `GET /api/v1/groups/{group_id}/schedules/{schedule_id}` returns the shared items and revision, plus `attendance`. The iOS group view displays `attendance`, and the agenda editor keeps working on `items`.
 - `PATCH /api/v1/groups/{group_id}/schedules/{schedule_id}/agenda` replaces the active schedule's editable performance and break rows. Submit `expected_revision` and the complete editable `items` list. Use existing IDs for edits and new UUIDs for additions. The server supplies assignment information. A missing item removes it from the shared agenda. A stale or inactive draft returns 409.
 - `GET /api/v1/groups/{group_id}/schedules/{schedule_id}/history` returns shared edits newest first with the editor, time and before/after values. A meaningful save writes the shared changes and history in the same transaction.
 

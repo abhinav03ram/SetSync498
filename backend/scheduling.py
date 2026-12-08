@@ -87,8 +87,8 @@ def clean_text(value, field):
     return value
 
 
-def to_schedule(row, items=None):
-    return Schedule.model_validate({**dict(row), "items": items})
+def to_schedule(row, items=None, attendance=None):
+    return Schedule.model_validate({**dict(row), "items": items, "attendance": attendance})
 
 
 def to_schedule_item(row):
@@ -124,6 +124,53 @@ def personal_items(db, schedule_id, user_id):
     )]
     return sorted(visible, key=lambda item: (parse_time(item.start_time), parse_time(item.end_time), item.id))
 
+
+def attendance_key(item):
+    """Sets match on the performance; free-text breaks on their exact contents and times."""
+    if item.item_type == "performance":
+        return ("performance", item.performance_id)
+    return ("break", item.break_name, item.break_location, parse_time(item.start_time), parse_time(item.end_time))
+
+
+def group_attendance(db, group_id, schedule_id):
+    """The shared agenda as members' effective personal plans leave it.
+
+    One entry per set or break that at least one member still attends, with the attendees
+    in membership order. Entries nobody attends are omitted; entries only in personal plans
+    are included. An entry keeps its shared row's ID (is_inherited=True) when the shared
+    agenda has one, so the organizer's editor can still open it. Read-only: the agenda
+    editor keeps working on `Schedule.items`.
+    """
+    members = [row["user_id"] for row in db.execute(
+        "SELECT user_id FROM group_members WHERE group_id=? ORDER BY joined_at, rowid", (str(group_id),)
+    )]
+    shared = {}
+    for item in group_items(db, schedule_id):
+        if item.item_type in ("performance", "break"):
+            shared.setdefault(attendance_key(item), item)
+    entries = {}
+    for member in members:
+        for item in personal_items(db, schedule_id, member):
+            if item.item_type not in ("performance", "break"):
+                continue
+            key = attendance_key(item)
+            start, end = parse_time(item.start_time), parse_time(item.end_time)
+            entry = entries.get(key)
+            if entry is None:
+                base = shared.get(key, item)
+                entries[key] = entry = {"item": base, "shared": key in shared, "start": start, "end": end, "attendees": []}
+            entry["start"], entry["end"] = min(entry["start"], start), max(entry["end"], end)
+            if member not in entry["attendees"]:
+                entry["attendees"].append(member)
+    result = [
+        entry["item"].model_copy(update={
+            "user_id": None, "is_inherited": entry["shared"], "attendee_ids": [UUID(m) for m in entry["attendees"]],
+            "start_time": entry["start"], "end_time": entry["end"],
+        })
+        for entry in entries.values()
+    ]
+    return sorted(result, key=lambda item: (parse_time(item.start_time), parse_time(item.end_time), str(item.id)))
+
 # ---------------------------------------------------------------- schedules
 
 @router.post("/groups/{group_id}/schedules", response_model=Schedule)
@@ -145,7 +192,7 @@ def list_schedules(group_id: UUID, user=Depends(require_member), db=Depends(get_
 def get_schedule(group_id: UUID, schedule_id: UUID, user=Depends(require_member), db=Depends(get_db)):
     db.execute("BEGIN")
     row = load_schedule(db, group_id, schedule_id)
-    return to_schedule(row, group_items(db, row["id"]))
+    return to_schedule(row, group_items(db, row["id"]), group_attendance(db, group_id, row["id"]))
 
 
 @router.patch("/groups/{group_id}/schedules/{schedule_id}", response_model=Schedule)
@@ -506,7 +553,7 @@ def replace_group_agenda(
     validate_split_edits(previous, proposed)
     changes = revision_changes(db, previous.values(), proposed.values(), {}, match_owner=True)
     if not changes:
-        return to_schedule(schedule, previous_items)
+        return to_schedule(schedule, previous_items, group_attendance(db, group_id, sid))
     before_checks = [(item, timing_entry(item, db)) for item in previous.values()]
     group_timing_checks(db, group["id"], sid, before_checks, checks, body.walking_minutes, body.allow_walking_conflicts)
 
@@ -528,7 +575,7 @@ def replace_group_agenda(
         str(uuid4()), sid, str(user["id"]), now(),
         json.dumps([change.model_dump(mode="json") for change in changes]),
     ))
-    return to_schedule(load_schedule(db, group_id, schedule_id), group_items(db, sid))
+    return to_schedule(load_schedule(db, group_id, schedule_id), group_items(db, sid), group_attendance(db, group_id, sid))
 
 
 @router.get("/groups/{group_id}/schedules/{schedule_id}/history", response_model=list[GroupScheduleRevision])

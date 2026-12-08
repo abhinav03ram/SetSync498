@@ -118,6 +118,8 @@ class Schedule(Model):
     is_active: bool
     revision: int = 0
     items: list['ScheduleItem'] | None = None
+    # Read-only: the shared agenda as members' personal plans actually leave it.
+    attendance: list['ScheduleItem'] | None = None
 
 class ScheduleOption(Model):
     id: UUID
@@ -139,6 +141,7 @@ class ScheduleItem(Model):
     break_location: str | None = None
     marker: MapMarker | None = None
     is_inherited: bool | None = None
+    attendee_ids: list[UUID] | None = None
     _decode_marker = field_validator('marker', mode='before')(decode_marker)
 
 class SchedulingConstraint(Model):
