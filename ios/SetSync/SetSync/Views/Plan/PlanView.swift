@@ -3,18 +3,25 @@ struct PlanView: View {
     @Environment(AppStore.self) private var store
     @State private var describe = false
     @State private var options = false
-    @State private var editEntry: PersonalEditEntry?
+    @State private var editEntry: PlanEditEntry?
     @State private var meetup = false
     @State private var selectedProposal: MeetupChangeProposal?
     @State private var manual = false
     @State private var planName = "My festival plan"
     @State private var fixing = false
-    @State private var history = false
+    @State private var history: PlanScope?
     @AppStorage("walkingMinutes") private var walkingMinutes = 15
     private var issues: [TimingIssue] { AppStore.issues(items: store.personalItems, performances: store.performances, walkMinutes: walkingMinutes) }
-    private var upcoming: ScheduleItem? {
-        let now = store.isDemo ? FestivalClock.date(DemoFixture.timestamp("16:40"))! : Date()
-        return store.visibleItems.first { (FestivalClock.date($0.endTime) ?? .distantPast) > now }
+    private var editingMode: ScheduleEditingMode {
+        store.scope == .group ? .group : .personal
+    }
+
+    private var canEditAgenda: Bool {
+        store.scope == .group ? store.canEditGroupSchedule : store.activeSchedule != nil && !store.offline
+    }
+
+    private var agenda: [ScheduleAgendaDay] {
+        ScheduleAgendaDay.build(items: store.visibleItems, meetups: store.meetups, groupID: store.selectedGroupID)
     }
     var body: some View {
         @Bindable var store = store
@@ -55,42 +62,61 @@ struct PlanView: View {
                     if store.scope == .group && store.activeSchedule?.items == nil {
                         StatusBanner(title: "Group agenda unavailable", message: "The schedule API returned plan metadata without its items. Your personal plan is available under Mine.", symbol: "calendar.badge.exclamationmark")
                     }
-                    Eyebrow("Next in \(store.scope == .mine ? "my plan" : "the group plan")")
-                    if let next = upcoming {
-                        NavigationLink { if let p = store.performance(next) { PerformanceDetailView(performance: p) } else { PlanningInputsView() } } label: {
-                            Card { HStack { Text(store.title(next)).font(.title2.bold()); Spacer(); Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) }; Text(store.subtitle(next)).foregroundStyle(.secondary); Text(FestivalClock.range(next.startTime, next.endTime)).font(.headline); Label(store.attendance(next), systemImage: "person.2").font(.caption).foregroundStyle(.secondary) }
-                        }.buttonStyle(.plain)
-                    } else { Card { Text("Nothing else scheduled").font(.headline); Text("Add a performance or enjoy some free time.").font(.subheadline).foregroundStyle(.secondary) } }
-                    HStack { Eyebrow("Next meetup"); Spacer(); Button { meetup = true } label: { Image(systemName: "plus.circle") }.accessibilityLabel("Create meetup").disabled(!store.writable) }
-                    if let nextMeetup = store.meetups.filter({ $0.status == "planned" }).sorted(by: { $0.meetupTime < $1.meetupTime }).first {
-                        NavigationLink { MeetupDetailView(meetupID: nextMeetup.id) } label: { Card { ActionRow(title: "\(FestivalClock.time(nextMeetup.meetupTime)) · \(nextMeetup.location)", subtitle: "Shared with your group") } }.buttonStyle(.plain)
-                    } else { Card { Text("None planned").font(.headline); Text("Split up for a set? Pick a place to reunite.").font(.subheadline).foregroundStyle(.secondary); Button("Add meetup") { meetup = true }.disabled(!store.writable) } }
-                    NavigationLink { MeetupListView() } label: { Label("All group meetups", systemImage: "mappin.and.ellipse") }
-                    Eyebrow("Agenda · \(store.scope == .mine ? "my plan" : "group")")
-                    if store.visibleItems.isEmpty { Card { Text("No agenda items yet").foregroundStyle(.secondary) } }
-                    ForEach(store.visibleItems) { item in
-                        if store.scope == .mine && !store.offline {
-                            Button { editEntry = .event(item) } label: { Card { HStack { AgendaRow(item: item); Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) } } }.buttonStyle(.plain).accessibilityLabel("Edit attendance for " + store.title(item)).disabled(!store.writable)
-                        } else {
-                            NavigationLink { if let p = store.performance(item) { PerformanceDetailView(performance: p) } else { PlanningInputsView() } } label: { Card { HStack { AgendaRow(item: item); Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) } } }.buttonStyle(.plain)
-                        }
-                    }
                     NavigationLink { PlanningInputsView() } label: { Label("Planning inputs", systemImage: "slider.horizontal.3") }
                     NavigationLink { GroupPlansView() } label: { Label("Manage group plans", systemImage: "rectangle.stack") }
+                }
+                HStack {
+                    NavigationLink { MeetupListView() } label: { Label("Group meetups", systemImage: "mappin.and.ellipse") }
+                    Spacer()
+                    Button { meetup = true } label: { Image(systemName: "plus.circle") }
+                        .accessibilityLabel("Create meetup").disabled(!store.writable)
+                }
+                if agenda.isEmpty { Card { Text("No agenda items yet").foregroundStyle(.secondary) } }
+                ForEach(agenda) { day in
+                    Eyebrow(day.title)
+                    ForEach(day.items) { entry in
+                        switch entry {
+                        case .schedule(let item): scheduleRow(item)
+                        case .meetup(let meetup):
+                            NavigationLink { MeetupDetailView(meetupID: meetup.id) } label: {
+                                Card { AgendaMeetupRow(meetup: meetup) }
+                            }.buttonStyle(.plain)
+                        }
+                    }
                 }
             }
         }.navigationTitle("Plan")
             .safeAreaInset(edge: .bottom) {
-                if store.scope == .mine && store.activeSchedule != nil {
-                    HStack { Spacer(); Button { editEntry = .add } label: { Image(systemName: "plus").font(.title2.weight(.medium)).frame(width: 56, height: 56).foregroundStyle(.white).background(SetSyncStyle.accent, in: Circle()).shadow(color: .black.opacity(0.15), radius: 5, y: 2) }.accessibilityLabel("Add an event to my schedule").accessibilityIdentifier("plan.addEvent").disabled(!store.writable) }.padding(.horizontal, 20).padding(.vertical, 8)
+                if canEditAgenda {
+                    HStack {
+                        Spacer()
+                        Button { editEntry = .add(editingMode) } label: {
+                            Image(systemName: "plus")
+                                .font(.title2.weight(.medium))
+                                .frame(width: 56, height: 56)
+                                .foregroundStyle(.white)
+                                .background(SetSyncStyle.accent, in: Circle())
+                                .shadow(color: .black.opacity(0.15), radius: 5, y: 2)
+                        }
+                        .accessibilityLabel(store.scope == .group ? "Add an event to the group schedule" : "Add an event to my schedule")
+                        .accessibilityIdentifier("plan.addEvent")
+                        .disabled(!store.writable)
+                    }.padding(.horizontal, 20).padding(.vertical, 8)
                 }
             }
             .sheet(isPresented: $describe) { DescribeRequestView() }
             .sheet(isPresented: $options) { ScheduleOptionsView { options = false } }
-            .sheet(item: $editEntry) { entry in PersonalPlanEditor(selectedItem: entry.item, adding: entry.isAdd) }
+            .sheet(item: $editEntry) { entry in
+                switch entry {
+                case .add(let mode): PersonalPlanEditor(mode: mode, adding: true)
+                case .event(let mode, let item): PersonalPlanEditor(mode: mode, selectedItem: item)
+                }
+            }
             .sheet(isPresented: $meetup) { MeetupForm() }
             .sheet(item: $selectedProposal) { MeetupProposalView(proposalID: $0.id) }
-            .sheet(isPresented: $history) { PersonalPlanHistoryView() }
+            .sheet(isPresented: Binding(get: { history != nil }, set: { if !$0 { history = nil } })) {
+                if let history { PlanHistoryView(scope: history) }
+            }
             .sheet(isPresented: $fixing) { TimingFixView(walkMinutes: walkingMinutes) }
             .alert("Create an empty plan", isPresented: $manual) {
                 TextField("Plan name", text: $planName)
@@ -100,30 +126,56 @@ struct PlanView: View {
             .refreshable { if !store.offline { await store.perform { try await store.refresh() } } }
     }
     @ViewBuilder private var planActions: some View {
-        if store.scope == .mine {
-            Button { history = true } label: { Label("History", systemImage: "clock.arrow.circlepath") }
-        }
+        Button { history = store.scope } label: { Label("History", systemImage: "clock.arrow.circlepath") }.disabled(store.offline)
         Button { describe = true } label: { Label("Describe", systemImage: "sparkles") }.disabled(!store.writable)
         Button { generate() } label: { Label("Compare", systemImage: "rectangle.split.2x1") }.disabled(!store.writable)
         Button { Task { await store.perform { try await store.saveOffline() } } } label: { Label("Save offline", systemImage: "arrow.down.circle") }.disabled(store.offline || store.busy)
     }
+    @ViewBuilder private func scheduleRow(_ item: ScheduleItem) -> some View {
+        if canEditAgenda {
+            Button { editEntry = .event(editingMode, item) } label: {
+                Card { AgendaRow(item: item) }
+            }.buttonStyle(.plain).accessibilityLabel("Edit " + store.title(item)).disabled(!store.writable)
+        } else if let performance = store.performance(item) {
+            NavigationLink { PerformanceDetailView(performance: performance) } label: {
+                Card { AgendaRow(item: item) }
+            }.buttonStyle(.plain)
+        } else {
+            Card { AgendaRow(item: item) }
+        }
+        if item.itemType == "break", let marker = item.marker, let festivalID = store.festival?.id {
+            NavigationLink {
+                BreakMapLocationView(festivalID: festivalID, marker: marker, title: store.title(item), location: item.breakLocation)
+            } label: {
+                Label("View break on map", systemImage: "mappin")
+            }.font(.caption)
+        }
+    }
+
     private func generate() { Task { if await store.perform({ try await store.generate() }) { options = true } } }
 }
 
-private enum PersonalEditEntry: Identifiable {
-    case add, event(ScheduleItem)
-    var id: String { switch self { case .add: "add"; case .event(let item): item.id } }
-    var item: ScheduleItem? { if case .event(let item) = self { item } else { nil } }
-    var isAdd: Bool { if case .add = self { true } else { false } }
+private enum PlanEditEntry: Identifiable {
+    case add(ScheduleEditingMode)
+    case event(ScheduleEditingMode, ScheduleItem)
+
+    var id: String {
+        switch self {
+        case .add: "add"
+        case .event(_, let item): item.id
+        }
+    }
 }
 
-private struct PersonalPlanHistoryView: View {
+struct PlanHistoryView: View {
+    let scope: PlanScope
+    var scheduleID: String? = nil
     @Environment(AppStore.self) private var store
     @State private var revisions: [PersonalScheduleRevision]?
     @State private var error: String?
 
     var body: some View {
-        SheetShell(title: "Plan history") {
+        SheetShell(title: scope == .group ? "Group plan history" : "Plan history") {
             Screen {
                 if let error {
                     StatusBanner(title: "History unavailable", message: error, symbol: "exclamationmark.triangle")
@@ -135,6 +187,9 @@ private struct PersonalPlanHistoryView: View {
                     ForEach(revisions) { revision in
                         Card {
                             Text(FestivalClock.dateTime(revision.savedAt)).font(.headline)
+                            if scope == .group {
+                                Text("Edited by " + store.person(revision.userId)).font(.subheadline)
+                            }
                             if let schedule = store.schedules.first(where: { $0.id == revision.scheduleId }) {
                                 Text(schedule.name).font(.subheadline).foregroundStyle(.secondary)
                             }
@@ -145,6 +200,10 @@ private struct PersonalPlanHistoryView: View {
                                         Label("Changed", systemImage: "arrow.left.arrow.right")
                                         detail(before, prefix: "Before")
                                         detail(after, prefix: "After")
+                                        if before.marker != after.marker {
+                                            Label(after.marker == nil ? "Map marker removed" : before.marker == nil ? "Map marker added" : "Map marker moved",
+                                                  systemImage: "mappin")
+                                        }
                                     } else if let after = change.after {
                                         Label("Added", systemImage: "plus.circle")
                                         detail(after)
@@ -164,15 +223,54 @@ private struct PersonalPlanHistoryView: View {
     }
 
     private func detail(_ item: ScheduleRevisionItem, prefix: String? = nil) -> some View {
-        let title = [prefix, item.label, item.stage, item.location].compactMap { $0 }.joined(separator: " · ")
+        let marker = item.marker.map { "Map marker (\(Int(($0.x * 100).rounded()))%, \(Int(($0.y * 100).rounded()))%)" }
+        let title = [prefix, item.label, item.stage, item.location, marker].compactMap { $0 }.joined(separator: " · ")
         return Text("\(title)\n\(FestivalClock.day(item.startTime)) · \(FestivalClock.range(item.startTime, item.endTime))")
             .font(.subheadline).foregroundStyle(.secondary)
     }
 
     private func load() async {
         error = nil
-        do { revisions = try await store.personalHistory() }
+        do {
+            revisions = scope == .group ? try await store.groupHistory(scheduleID: scheduleID) : try await store.personalHistory()
+        }
         catch is CancellationError { }
         catch { self.error = error.localizedDescription }
+    }
+}
+
+struct AgendaMeetupRow: View {
+    @Environment(AppStore.self) private var store
+    let meetup: Meetup
+
+    private var reply: String {
+        switch store.meetupReplies[meetup.id] {
+        case "yes": "Going"
+        case "no": "Declined"
+        case "maybe": "Maybe"
+        default: "Awaiting your reply"
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            Text(FestivalClock.time(meetup.meetupTime)).font(.caption.weight(.semibold))
+                .frame(width: 73, alignment: .trailing)
+            VStack(alignment: .leading, spacing: 5) {
+                Label(meetup.title ?? meetup.location, systemImage: "person.2").font(.headline)
+                if meetup.title != nil { Text(meetup.location).font(.subheadline).foregroundStyle(.secondary) }
+                Text(reply).font(.caption).foregroundStyle(.secondary)
+                if store.scope == .group, let count = meetup.acceptedCount {
+                    Text("\(count) attending").font(.caption).foregroundStyle(.secondary)
+                }
+                if meetup.marker != nil {
+                    Label("Map marker", systemImage: "mappin").font(.caption).foregroundStyle(.secondary)
+                }
+                if store.meetupProposals.contains(where: { $0.meetupId == meetup.id && $0.status == "pending" && $0.isCurrent }) {
+                    Label("Change proposed", systemImage: "envelope.badge").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }.padding(.vertical, 5)
     }
 }

@@ -14,8 +14,12 @@ struct ReunionMapView: View {
             .sorted { FestivalClock.before($0.meetupTime, $1.meetupTime) }
     }
 
+    private var pinnedBreaks: [ScheduleItem] {
+        store.visibleItems.filter { $0.itemType == "break" && $0.marker != nil }
+    }
+
     private var revisionKey: [String] {
-        Set(meetups.compactMap { $0.marker?.mapId }).sorted()
+        Set(meetups.compactMap { $0.marker?.mapId } + pinnedBreaks.compactMap { $0.marker?.mapId }).sorted()
     }
 
     var body: some View {
@@ -32,7 +36,7 @@ struct ReunionMapView: View {
                 if renderedRevision == selectedRevision, let selectedImage {
                     FestivalMapView(image: selectedImage, pins: pins(for: selectedRevision), linksToMeetups: true)
                 } else if renderedRevision == selectedRevision {
-                    Text("This map image is unreadable. The meetup locations and times are listed below.")
+                    Text("This map image is unreadable. The pinned locations are listed below.")
                         .foregroundStyle(.secondary)
                 }
             } else if !loading && error == nil {
@@ -43,7 +47,9 @@ struct ReunionMapView: View {
                 Text(error).foregroundStyle(.secondary)
                 if !store.offline { Button("Retry") { Task { await load() } } }
             }
-            if meetups.isEmpty { Text("No group meetups to show.").foregroundStyle(.secondary) }
+            if meetups.isEmpty && pinnedBreaks.isEmpty {
+                Text("No group meetups or pinned breaks to show.").foregroundStyle(.secondary)
+            }
             ForEach(Array(meetups.enumerated()), id: \.element.id) { index, meetup in
                 NavigationLink { MeetupDetailView(meetupID: meetup.id) } label: {
                     Card {
@@ -66,6 +72,25 @@ struct ReunionMapView: View {
                     }
                 }.buttonStyle(.plain)
             }
+            ForEach(pinnedBreaks) { item in
+                if let marker = item.marker, let festivalID = store.festival?.id {
+                    NavigationLink {
+                        BreakMapLocationView(festivalID: festivalID, marker: marker,
+                                             title: store.title(item), location: item.breakLocation)
+                    } label: {
+                        Card {
+                            Label(store.title(item), systemImage: "cup.and.saucer.fill").font(.headline)
+                            if let location = item.breakLocation { Text(location) }
+                            Text(FestivalClock.range(item.startTime, item.endTime))
+                            if !loading && !pages.contains(where: { $0.id == marker.mapId }) {
+                                Text("Pin image unavailable").font(.caption).foregroundStyle(.secondary)
+                            } else if !loading && !isCurrent(marker.mapId) {
+                                Text("Pinned on an earlier map.").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }.buttonStyle(.plain)
+                }
+            }
         }
         .navigationTitle("Reunion Map").navigationBarTitleDisplayMode(.inline)
         .task(id: [store.selectedGroupID ?? "", String(store.offline)] + revisionKey) { await load() }
@@ -81,10 +106,15 @@ struct ReunionMapView: View {
     private func isCurrent(_ id: String) -> Bool { id == currentID }
 
     private func pins(for revision: String) -> [FestivalMapView.Pin] {
-        meetups.enumerated().compactMap { index, meetup in
+        let meetupPins: [FestivalMapView.Pin] = meetups.enumerated().compactMap { index, meetup in
             guard let marker = meetup.marker, marker.mapId == revision else { return nil }
             return .init(id: meetup.id, number: index + 1, marker: marker)
         }
+        let breakPins: [FestivalMapView.Pin] = pinnedBreaks.compactMap { item in
+            guard let marker = item.marker, marker.mapId == revision else { return nil }
+            return .init(id: "break-" + item.id, number: nil, marker: marker, breakTitle: store.title(item))
+        }
+        return meetupPins + breakPins
     }
 
     private func renderMap(_ revision: String?) {
@@ -127,6 +157,6 @@ struct ReunionMapView: View {
         pages = loaded
         selectedRevision = loaded.first?.id
         renderMap(selectedRevision)
-        if unavailable { error = "Some festival map images are unavailable. The meetup locations and times are listed below." }
+        if unavailable { error = "Some festival map images are unavailable. The pinned locations are listed below." }
     }
 }

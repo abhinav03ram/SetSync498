@@ -133,9 +133,9 @@ struct WalkingReplacement: Identifiable {
 }
 
 extension ScheduleItem {
-    fileprivate func attending(from start: String, until end: String, id: String? = nil) -> ScheduleItem {
+    func attending(from start: String, until end: String, id: String? = nil) -> ScheduleItem {
         ScheduleItem(id: id ?? self.id, scheduleId: scheduleId, performanceId: performanceId,
-                     userId: userId, itemType: itemType, startTime: start, endTime: end)
+                     userId: userId, itemType: itemType, startTime: start, endTime: end, isInherited: id == nil ? isInherited : nil)
     }
 
     func attendanceNote(for performance: Performance) -> String? {
@@ -151,7 +151,7 @@ extension ScheduleItem {
 
     func matchesPlanItem(_ other: ScheduleItem) -> Bool {
         id == other.id && performanceId == other.performanceId && itemType == other.itemType &&
-            breakName == other.breakName && breakLocation == other.breakLocation &&
+            breakName == other.breakName && breakLocation == other.breakLocation && marker == other.marker &&
             FestivalClock.date(startTime) == FestivalClock.date(other.startTime) &&
             FestivalClock.date(endTime) == FestivalClock.date(other.endTime)
     }
@@ -166,7 +166,8 @@ extension ScheduleItem {
     func replacing(with item: ScheduleItem) -> ScheduleItem {
         ScheduleItem(id: id, scheduleId: scheduleId, performanceId: item.performanceId,
                      userId: userId, itemType: item.itemType, startTime: item.startTime,
-                     endTime: item.endTime, breakName: item.breakName, breakLocation: item.breakLocation)
+                     endTime: item.endTime, breakName: item.breakName, breakLocation: item.breakLocation,
+                     marker: item.marker, isInherited: isInherited)
     }
 }
 

@@ -10,9 +10,9 @@ CREATE TABLE IF NOT EXISTS group_members (group_id TEXT NOT NULL REFERENCES grou
 CREATE TABLE IF NOT EXISTS invitations (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, invited_user_id TEXT NOT NULL REFERENCES users(id), invited_by TEXT NOT NULL REFERENCES users(id), status TEXT NOT NULL CHECK(status IN ('pending','accepted','rejected')), created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS artist_preferences (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id), artist_id TEXT NOT NULL REFERENCES artists(id), priority TEXT NOT NULL CHECK(priority IN ('must_see','interested','skip')), UNIQUE(group_id,user_id,artist_id));
 CREATE TABLE IF NOT EXISTS spotify_connections (user_id TEXT PRIMARY KEY REFERENCES users(id), token_data TEXT NOT NULL CHECK(json_valid(token_data)), updated_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, name TEXT NOT NULL, created_by TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 0 CHECK(is_active IN (0,1)));
+CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, name TEXT NOT NULL, created_by TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 0 CHECK(is_active IN (0,1)), revision INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS schedule_options (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, schedule_id TEXT REFERENCES schedules(id), option_type TEXT NOT NULL, score REAL NOT NULL, details_json TEXT NOT NULL CHECK(json_valid(details_json)));
-CREATE TABLE IF NOT EXISTS schedule_items (id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE, performance_id TEXT REFERENCES performances(id), user_id TEXT REFERENCES users(id), item_type TEXT NOT NULL CHECK(item_type IN ('performance','break','meetup')), start_time TEXT NOT NULL, end_time TEXT NOT NULL, break_name TEXT, break_location TEXT, CHECK(end_time > start_time));
+CREATE TABLE IF NOT EXISTS schedule_items (id TEXT PRIMARY KEY, schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE, performance_id TEXT REFERENCES performances(id), user_id TEXT REFERENCES users(id), item_type TEXT NOT NULL CHECK(item_type IN ('performance','break','meetup')), start_time TEXT NOT NULL, end_time TEXT NOT NULL, break_name TEXT, break_location TEXT, marker TEXT, is_personal INTEGER NOT NULL DEFAULT 0 CHECK(is_personal IN (0,1)), CHECK(end_time > start_time));
 CREATE TABLE IF NOT EXISTS personal_schedule_snapshots (
     schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -26,6 +26,15 @@ CREATE TABLE IF NOT EXISTS personal_schedule_revisions (
     changes_json TEXT NOT NULL CHECK(json_valid(changes_json))
 );
 CREATE INDEX IF NOT EXISTS idx_personal_revisions ON personal_schedule_revisions(schedule_id, user_id, saved_at DESC);
+
+CREATE TABLE IF NOT EXISTS group_schedule_revisions (
+    id TEXT PRIMARY KEY,
+    schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    saved_at TEXT NOT NULL,
+    changes_json TEXT NOT NULL CHECK(json_valid(changes_json))
+);
+CREATE INDEX IF NOT EXISTS idx_group_revisions ON group_schedule_revisions(schedule_id, saved_at DESC);
 
 CREATE TABLE IF NOT EXISTS scheduling_constraints (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, user_id TEXT REFERENCES users(id), type TEXT NOT NULL, parameters_json TEXT NOT NULL CHECK(json_valid(parameters_json)));
 CREATE TABLE IF NOT EXISTS meetups (id TEXT PRIMARY KEY, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE, location TEXT NOT NULL, meetup_time TEXT NOT NULL, created_by TEXT NOT NULL REFERENCES users(id), status TEXT NOT NULL CHECK(status IN ('planned','cancelled','completed')));

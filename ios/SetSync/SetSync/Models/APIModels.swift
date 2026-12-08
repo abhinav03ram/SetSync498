@@ -90,6 +90,7 @@ struct Schedule: Codable, Identifiable, Sendable {
     let createdAt: String
     let isActive: Bool
     var items: [ScheduleItem]? = nil
+    var revision: Int? = nil
 }
 
 struct ScheduleOption: Codable, Identifiable, Sendable {
@@ -111,6 +112,8 @@ struct ScheduleItem: Codable, Equatable, Identifiable, Sendable {
     let endTime: String
     var breakName: String? = nil
     var breakLocation: String? = nil
+    var marker: MapMarker? = nil
+    var isInherited: Bool? = nil
 }
 
 struct SchedulingConstraint: Codable, Identifiable, Sendable {
@@ -124,6 +127,9 @@ struct SchedulingConstraint: Codable, Identifiable, Sendable {
 struct Meetup: Codable, Identifiable, Sendable {
     var marker: MapMarker? = nil
     var title: String? = nil
+    var myResponse: String? = nil
+    var acceptedCount: Int? = nil
+    var memberResponses: [String: String]? = nil
     let id: String
     let groupId: String
     let location: String
@@ -251,6 +257,35 @@ struct PersonalScheduleRequest: Codable, Sendable {
     var copiedItemIds: [String: String]? = nil
 }
 
+struct GroupAgendaRequest: Encodable, Sendable {
+    struct Item: Encodable, Sendable {
+        let id: String
+        let performanceId: String?
+        let itemType: String
+        let startTime: String
+        let endTime: String
+        let breakName: String?
+        let breakLocation: String?
+        let marker: MapMarker?
+
+        init(_ item: ScheduleItem) {
+            id = item.id
+            performanceId = item.performanceId
+            itemType = item.itemType
+            startTime = item.startTime
+            endTime = item.endTime
+            breakName = item.breakName
+            breakLocation = item.breakLocation
+            marker = item.marker
+        }
+    }
+
+    let expectedRevision: Int
+    let items: [Item]
+    let allowWalkingConflicts: Bool
+    let walkingMinutes: Int
+}
+
 struct PersonalScheduleRevision: Decodable, Identifiable, Sendable {
     let id: String
     let scheduleId: String
@@ -270,6 +305,7 @@ struct ScheduleRevisionItem: Decodable, Sendable {
     let location: String?
     let startTime: String
     let endTime: String
+    var marker: MapMarker? = nil
 }
 
 struct RegistrationRequest: Codable, Sendable {

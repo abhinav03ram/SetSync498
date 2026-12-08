@@ -9,25 +9,30 @@ Files: `backend/scheduling.py` (routes), `backend/scheduling_engine.py` (pure en
 |---|---|
 | List/get/create schedules, generate/list options, read/replace own personal schedule, create/list meetups, respond | any group member |
 | Rename a schedule | schedule author or group creator |
-| Activate/deactivate a schedule, apply an option | group creator |
+| Activate/deactivate a schedule, apply an option, edit the active shared agenda | group creator |
+| Read shared schedule history | any group member |
+| Read personal schedule history | the member whose history it is |
 | Edit a meetup (location, time, status) | meetup author or group creator |
 
 Non-members get 403, a schedule/option/meetup from another group gets 404, validation problems get 422.
 
 ## Schedules and items
 
-- New schedules are inactive. A group has at most one active schedule; activating one (PATCH `is_active: true` or apply) deactivates the rest.
-- In a schedule, `schedule_items.user_id = NULL` means the whole group; a user id means that member only.
-- **Apply** validates the option's `details_json.items` against current data (sets still in the festival, owners still members),
-  writes them into a new schedule named `"<Label> plan"` (or the option's existing `schedule_id`, replacing its items),
-  sets `schedule_options.schedule_id`, activates it and returns the `Schedule`. Re-applying is idempotent.
-- **GET personal-schedule**: items of the active schedule for the caller: group-wide items plus the caller's own;
-  the caller's own items hide group-wide items they overlap (personal overrides). `[]` when nothing is active.
-- **PATCH personal-schedule** atomically replaces the caller's own items in the active schedule. Every item must have
-  `schedule_id` = active schedule, `user_id` null or the caller, a unique id not used by the group plan or another member,
-  `item_type` performance/break/meetup, `end > start`; performance items need a set from the group's festival and must fall
-  within it; other types must not reference a set. Items may not overlap each other. Group-wide items and other members'
-  items are never touched. 404 when the group has no active schedule.
+Schedules start inactive. Activating a schedule deactivates the previous one. Applying an optimizer option validates its items, writes the shared schedule, and activates it. Reapplying an option to the same schedule preserves its personal snapshots.
+
+Shared rows have `schedule_items.is_personal = 0`. A shared row without a user ID applies to everyone. A generated split row retains its assigned member. Group editors can change or remove a split performance or break as a single agenda entry. An edit applies the same new values to every existing row for that entry and retains the assignments. Newly added entries apply to the whole group.
+
+Personal rows have `is_personal = 1`. A member without a snapshot inherits group-wide entries and their assigned split entries. The first personal save creates an authoritative snapshot of the member's submitted items. This includes an intentionally empty snapshot. Shared agenda edits never alter it. Personal history is scoped to the authenticated caller.
+
+### Shared agenda API
+
+- `GET /api/v1/groups/{group_id}/schedules/{schedule_id}` returns the shared items and revision.
+- `PATCH /api/v1/groups/{group_id}/schedules/{schedule_id}/agenda` replaces the active schedule's editable performance and break rows. Submit `expected_revision` and the complete editable `items` list. Use existing IDs for edits and new UUIDs for additions. The server supplies assignment information. A missing item removes it from the shared agenda. A stale or inactive draft returns 409.
+- `GET /api/v1/groups/{group_id}/schedules/{schedule_id}/history` returns shared edits newest first with the editor, time and before/after values. A meaningful save writes the shared changes and history in the same transaction.
+
+Both editors validate that attendance starts and ends inside the official set and has positive duration. Shared timing checks evaluate individual inherited routes, with stage walking and break conflicts based on actual attendance. Newly introduced hard conflicts block the save. An acknowledged walking warning can be submitted with `allow_walking_conflicts: true`. Meetups use the existing RSVP and proposal endpoints. Generated meetup placeholders remain in the schedule data and the itinerary displays persisted meetups.
+
+Breaks may contain a marker with `map_id`, `x` and `y`. A new or moved marker uses the current festival map revision. Existing markers keep their original revision so saved snapshots can render them against the corresponding image.
 
 ## Generation
 
@@ -105,6 +110,4 @@ suggest_replacements(data, user_id, current_performance_ids, drop_performance_id
 ## Limitations
 
 - Walking time is one constant for every pair of stages; the schema has no stage coordinates.
-- No endpoint lists a non-active schedule's items; the app sees items through the personal schedule.
-- Meetup responses are written but not listed (no endpoint in the contract).
-- `test_contract.py` (shared, Agent 1) expects every route to return 501 and fails now that scheduling routes are implemented.
+- Meetup list responses include the caller's RSVP and an aggregate accepted count.

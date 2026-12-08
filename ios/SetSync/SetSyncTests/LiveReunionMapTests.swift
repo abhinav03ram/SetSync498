@@ -52,8 +52,65 @@ final class LiveReunionMapTests: XCTestCase {
         try await store.refreshMeetupState()
         XCTAssertEqual(store.meetupProposals.last?.status, "accepted")
         XCTAssertEqual(store.meetups.first { $0.id == current.id }?.marker, moved)
+        try await editAgenda(store: store, friend: friend, map: map)
         try await store.saveOffline()
         XCTAssertTrue(store.notice?.contains("reunion map") == true)
+    }
+
+    @MainActor private func editAgenda(store: AppStore, friend: AppStore, map: FestivalMap) async throws {
+        let schedule = try XCTUnwrap(store.activeSchedule)
+        let revision = schedule.revision ?? 0
+        let stage = try await store.createStage(name: "Test Main Stage")
+        let artist = try await store.findOrCreateArtist(name: "Integration Set")
+        let officialStart = try XCTUnwrap(FestivalClock.date("2026-11-14T18:00:00-05:00"))
+        let officialEnd = officialStart.addingTimeInterval(3600)
+        try await store.savePerformance(existing: nil, artistID: artist.id, stageID: stage.id,
+                                        start: officialStart, end: officialEnd)
+        let performance = try XCTUnwrap(store.performances.first { $0.artistId == artist.id })
+        let full = store.item(for: performance)
+        let partial = full.attending(from: FestivalClock.iso(officialStart.addingTimeInterval(15 * 60)),
+                                      until: FestivalClock.iso(officialStart.addingTimeInterval(30 * 60)))
+        let rest = ScheduleItem(id: UUID().uuidString, scheduleId: schedule.id, performanceId: nil,
+                                userId: nil, itemType: "break", startTime: FestivalClock.iso(officialEnd),
+                                endTime: FestivalClock.iso(officialEnd.addingTimeInterval(30 * 60)),
+                                breakName: "Dinner", breakLocation: "Food court",
+                                marker: .init(mapId: map.id, x: 0.3, y: 0.7))
+        try await store.saveGroup([full, rest], scheduleID: schedule.id, expectedRevision: revision,
+                                  allowWalkingConflicts: false)
+        let afterFirstSave = try XCTUnwrap(store.activeSchedule?.revision)
+        try await friend.refresh()
+        XCTAssertEqual(friend.personalItems.count, 2)
+        try await friend.savePersonal([])
+        do {
+            let body = GroupAgendaRequest(expectedRevision: afterFirstSave, items: [],
+                                          allowWalkingConflicts: false, walkingMinutes: 15)
+            let _: Schedule = try await friend.repository.execute(try .write(
+                friend.groupPath + "/schedules/" + schedule.id + "/agenda", method: "PATCH", body
+            ))
+            XCTFail("An ordinary member bypassed organizer authorization")
+        } catch let error as APIError {
+            XCTAssertEqual(error.code, "403")
+        }
+        try await store.saveGroup([partial, rest], scheduleID: schedule.id, expectedRevision: afterFirstSave,
+                                  allowWalkingConflicts: false)
+        do {
+            try await store.saveGroup([full, rest], scheduleID: schedule.id, expectedRevision: afterFirstSave,
+                                      allowWalkingConflicts: false)
+            XCTFail("A stale editor overwrote the plan")
+        } catch let error as APIError {
+            XCTAssertEqual(error.code, "409")
+        }
+        try await friend.refresh()
+        XCTAssertTrue(friend.personalItems.isEmpty)
+        try await store.refresh()
+        let saved = try XCTUnwrap(store.personalItems.first { $0.performanceId == performance.id })
+        XCTAssertEqual(FestivalClock.date(saved.startTime), FestivalClock.date(partial.startTime))
+        XCTAssertEqual(FestivalClock.date(saved.endTime), FestivalClock.date(partial.endTime))
+        XCTAssertEqual(store.performances.first { $0.id == performance.id }?.endTime, performance.endTime)
+        let history = try await friend.groupHistory()
+        XCTAssertEqual(history.count, 2)
+        XCTAssertEqual(history.first?.userId, store.user?.id)
+        XCTAssertEqual(store.meetups.count, 2)
     }
 
     @MainActor func testOfflineReopenAfterBackendStops() async throws {
@@ -67,10 +124,19 @@ final class LiveReunionMapTests: XCTestCase {
         XCTAssertTrue(store.offline)
         XCTAssertFalse(store.writable)
         XCTAssertEqual(store.activeSchedule?.name, "Reunion Test Plan")
+        let attendance = try XCTUnwrap(store.groupItems.first { $0.itemType == "performance" })
+        XCTAssertEqual(FestivalClock.date(attendance.startTime), FestivalClock.date("2026-11-14T18:15:00-05:00"))
+        XCTAssertEqual(FestivalClock.date(attendance.endTime), FestivalClock.date("2026-11-14T18:30:00-05:00"))
+        XCTAssertEqual(store.personalItems.first { $0.itemType == "performance" }, attendance)
+        let breakItem = try XCTUnwrap(store.groupItems.first { $0.itemType == "break" })
+        XCTAssertEqual(breakItem.breakName, "Dinner")
+        let agenda = ScheduleAgendaDay.build(items: store.groupItems, meetups: store.meetups, groupID: store.selectedGroupID)
+        XCTAssertEqual(agenda.flatMap(\.items).map(\.time).compactMap(FestivalClock.date).count, 4)
         let festivalID = try XCTUnwrap(store.festival?.id)
         let downloaded = try await store.festivalMap(festivalID: festivalID)
         let map = try XCTUnwrap(downloaded)
         XCTAssertNotNil(map.decodedImage())
+        XCTAssertEqual(breakItem.marker, .init(mapId: map.id, x: 0.3, y: 0.7))
         XCTAssertEqual(map.data, DemoFixture.sampleMap.data)
         XCTAssertEqual(store.meetups.map(\.title), ["Dinner Reunion", "Closing Meetup"])
         XCTAssertEqual(store.meetups.map(\.location), ["Fountain east", "Main Stage gate"])

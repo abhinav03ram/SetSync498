@@ -158,18 +158,22 @@ def test_editing_a_set_keeps_its_own_slot_and_moves_saved_plans(client, db_path)
     dj = client.post("/api/v1/artists", json={"name": "Local DJ"}).json()["id"]
     performance = add_set(client, dj, tent, "18:00", "19:00").json()["id"]
     with transaction(db_path) as db:
-        db.execute("INSERT INTO schedules VALUES (?,?,?,?,?,1)", (uid(900), GROUP, "Plan", uid(1), "2026-11-12T12:00:00+00:00"))
+        db.execute("INSERT INTO schedules (id, group_id, name, created_by, created_at, is_active) VALUES (?,?,?,?,?,1)", (uid(900), GROUP, "Plan", uid(1), "2026-11-12T12:00:00+00:00"))
         db.executemany("INSERT INTO schedule_items (id, schedule_id, performance_id, user_id, item_type, start_time, end_time) VALUES (?,?,?,?,?,?,?)", [
             (uid(901), uid(900), performance, None, "performance", "2026-11-12T18:00:00+00:00", "2026-11-12T19:00:00+00:00"),
             (uid(902), uid(900), performance, uid(2), "performance", "2026-11-12T18:00:00+00:00", "2026-11-12T18:20:00+00:00")])
     moved = client.patch(f"{GRP}/performances/{performance}", json={"start_time": "2026-11-12T18:30:00Z", "end_time": "2026-11-12T19:45:00Z"})
     assert moved.status_code == 200, moved.text
+    agenda = f"{GRP}/schedules/{uid(900)}"
+    assert client.get(agenda).json()["revision"] == 1
+    assert client.patch(agenda + "/agenda", json={"expected_revision": 0, "items": []}).status_code == 409
     with transaction(db_path) as db:
         whole = db.execute("SELECT start_time, end_time FROM schedule_items WHERE id=?", (uid(901),)).fetchone()
         assert (whole["start_time"][:16], whole["end_time"][:16]) == ("2026-11-12T18:30", "2026-11-12T19:45")
         # The first 20 minutes no longer exist, so that partial visit is dropped.
         assert db.execute("SELECT 1 FROM schedule_items WHERE id=?", (uid(902),)).fetchone() is None
     assert client.delete(f"{GRP}/performances/{performance}").status_code == 200
+    assert client.get(agenda).json()["revision"] == 2
     with transaction(db_path) as db:
         assert db.execute("SELECT 1 FROM schedule_items WHERE id=?", (uid(901),)).fetchone() is None
 

@@ -706,7 +706,8 @@ def detect_conflicts(items, walking_minutes: float = DEFAULT_WALK_MINUTES) -> li
     """Find problems in ONE person's items.
 
     items: dicts with start_time and end_time, optionally id, performance_id, label,
-    stage_id and stage_name. Returns [{type, items, minutes, message}] where type is
+    stage_id, stage_name and item_type. Breaks reserve time inside walking gaps.
+    Returns [{type, items, minutes, message}] where type is
     "overlap" (hard conflict) or "walking" (gap between stages shorter than the walk;
     the person arrives late). Pass walking_minutes=0 to check overlaps only.
     """
@@ -717,6 +718,7 @@ def detect_conflicts(items, walking_minutes: float = DEFAULT_WALK_MINUTES) -> li
             "ref": ref, "label": item.get("label") or ref,
             "start": parse_time(item["start_time"]), "end": parse_time(item["end_time"]),
             "stage_id": item.get("stage_id"), "stage_name": item.get("stage_name") or item.get("stage_id"),
+            "item_type": item.get("item_type"),
         })
     entries.sort(key=lambda e: (e["start"], e["end"], e["ref"]))
     conflicts = []
@@ -729,10 +731,18 @@ def detect_conflicts(items, walking_minutes: float = DEFAULT_WALK_MINUTES) -> li
                               "message": f"{first['label']} and {second['label']} overlap by {minutes} min"})
     if walking_minutes:
         staged = [e for e in entries if e["stage_id"]]
+        breaks = [e for e in entries if e["item_type"] == "break"]
         for first, second in zip(staged, staged[1:]):
             if first["stage_id"] == second["stage_id"] or second["start"] < first["end"]:
                 continue
             gap = minutes_between(first["end"], second["start"])
+            reserved_until = first["end"]
+            for rest in breaks:
+                start = max(reserved_until, rest["start"])
+                end = min(second["start"], rest["end"])
+                if start < end:
+                    gap -= minutes_between(start, end)
+                    reserved_until = end
             if gap < walking_minutes:
                 short = round(walking_minutes - gap)
                 conflicts.append({"type": "walking", "items": [first["ref"], second["ref"]], "minutes": short,

@@ -96,6 +96,14 @@ final class SetSyncTests: XCTestCase {
         let meetup = try XCTUnwrap(store.meetups.first)
         try await store.respond(meetup, response: "no")
         XCTAssertEqual(store.meetupReplies[meetup.id], "no")
+        XCTAssertEqual(store.meetups.first?.memberResponses?[DemoFixture.userID], "no")
+        try await store.respond(meetup, response: "maybe")
+        try await store.refreshMeetupState()
+        XCTAssertEqual(store.meetupReplies[meetup.id], "maybe")
+        XCTAssertEqual(store.meetups.first?.memberResponses, [
+            DemoFixture.userID: "maybe", DemoFixture.id(2): "yes",
+            DemoFixture.id(3): "maybe", DemoFixture.id(4): "no"
+        ])
         try await store.removeMember(DemoFixture.id(4))
         try await store.invite(emails: ["daniel@example.com"])
         XCTAssertEqual(store.sentInvitations.first?.status, "pending")
@@ -304,7 +312,7 @@ extension SetSyncTests {
         let issues = AppStore.issues(items: [first, rest, last], performances: store.performances, walkMinutes: 15)
         XCTAssertEqual(issues.count, 1)
         XCTAssertEqual(issues.first?.overlap, false)
-        XCTAssertEqual(issues.first?.availableMinutes, 5)
+        XCTAssertEqual(issues.first?.availableMinutes, 0)
     }
 }
 

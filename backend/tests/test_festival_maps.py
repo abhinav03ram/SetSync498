@@ -149,7 +149,7 @@ def test_revision_replacement_and_marker_validation(api, db_path):
     assert api("GET", path, params={"revision": original}).content == image_bytes()
     assert api("GET", path, params={"revision": other_revision}).status_code == 404
     initialize(db_path)
-    assert meetup in api("GET", group + "/meetups").json()
+    assert {**meetup, "my_response": "yes", "accepted_count": 1, "member_responses": {meetup["created_by"]: "yes"}} in api("GET", group + "/meetups").json()
     for invalid in (pin(replacement, -0.1), pin(replacement, y=1.1), pin(replacement, "NaN"),
                     pin(replacement, "Infinity"), {"map_id": replacement, "x": 0}, pin(other_revision),
                     pin(original), pin(str(uuid4()))):

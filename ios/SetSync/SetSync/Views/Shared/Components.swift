@@ -135,9 +135,11 @@ struct AgendaRow: View {
                 Label(store.title(item), systemImage: item.itemType == "break" ? "cup.and.saucer" : "music.note").font(.headline)
                 if let subtitle = store.subtitle(item).nonempty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
                 Text(store.attendance(item)).font(.caption).foregroundStyle(.secondary)
-                if store.scope == .mine, let performance = store.performance(item),
+                if let performance = store.performance(item),
                    let note = item.attendanceNote(for: performance) {
-                    Text(note).font(.caption).foregroundStyle(.secondary)
+                    Text("Partial attendance · " + note).font(.caption).foregroundStyle(.secondary)
+                    Text("Full set · " + FestivalClock.range(performance.startTime, performance.endTime))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 0)
