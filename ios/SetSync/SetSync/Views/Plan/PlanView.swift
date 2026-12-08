@@ -23,6 +23,11 @@ struct PlanView: View {
     private var agenda: [ScheduleAgendaDay] {
         ScheduleAgendaDay.build(items: store.visibleItems, meetups: store.meetups, groupID: store.selectedGroupID)
     }
+    private var preferencesStaleForOptions: Bool {
+        guard store.optionsGeneratedForGroupID == store.selectedGroupID else { return false }
+        let generatedFingerprint = store.optionsGeneratedForMyPreferencesFingerprint ?? ""
+        return generatedFingerprint != store.myPreferencesFingerprint
+    }
     var body: some View {
         @Bindable var store = store
         Screen {
@@ -31,6 +36,10 @@ struct PlanView: View {
                 EmptyState(symbol: "calendar.badge.plus", title: "Find your festival crew", message: "Create or join a group before building your plan.")
                 PrimaryButton(title: "Go to groups") { store.tab = 2 }
             } else {
+                if store.preferenceConfirmation != nil || preferencesStaleForOptions {
+                    StatusBanner(title: "Recommendations out of date", message: "You changed your priorities. Regenerate schedule options to reflect your latest preferences.", symbol: "arrow.clockwise")
+                    PrimaryButton(title: "Regenerate options", symbol: "sparkles", enabled: store.writable) { regenerateOptions() }
+                }
                 Picker("Plan scope", selection: $store.scope) { ForEach(PlanScope.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
                     ForEach(store.meetupProposals.filter { $0.status == "pending" }) { proposal in
                         Card {
@@ -43,7 +52,7 @@ struct PlanView: View {
                 if store.activeSchedule == nil {
                     Card {
                         EmptyState(symbol: "sparkles", title: "Your best day starts here", message: "Generate options from everyone’s preferences, or describe what you need first.")
-                        PrimaryButton(title: "Generate options", symbol: "sparkles", enabled: store.writable) { generate() }
+                        PrimaryButton(title: "Generate options", symbol: "sparkles", enabled: store.writable) { compare() }
                         Button { describe = true } label: { Label("Describe a request", systemImage: "text.bubble") }.frame(maxWidth: .infinity).disabled(!store.writable)
                         Button("Build manually") { manual = true }.frame(maxWidth: .infinity).disabled(!store.writable || !store.isOrganizer)
                     }
@@ -128,7 +137,7 @@ struct PlanView: View {
     @ViewBuilder private var planActions: some View {
         Button { history = store.scope } label: { Label("History", systemImage: "clock.arrow.circlepath") }.disabled(store.offline)
         Button { describe = true } label: { Label("Describe", systemImage: "sparkles") }.disabled(!store.writable)
-        Button { generate() } label: { Label("Compare", systemImage: "rectangle.split.2x1") }.disabled(!store.writable)
+        Button { compare() } label: { Label("Compare", systemImage: "rectangle.split.2x1") }.disabled(store.options.isEmpty && !store.writable)
         Button { Task { await store.perform { try await store.saveOffline() } } } label: { Label("Save offline", systemImage: "arrow.down.circle") }.disabled(store.offline || store.busy)
     }
     @ViewBuilder private func scheduleRow(_ item: ScheduleItem) -> some View {
@@ -152,7 +161,17 @@ struct PlanView: View {
         }
     }
 
-    private func generate() { Task { if await store.perform({ try await store.generate() }) { options = true } } }
+    private func regenerateOptions() {
+        Task { if await store.perform({ try await store.generate() }) { store.preferenceConfirmation = nil; options = true } }
+    }
+
+    private func compare() {
+        if store.options.isEmpty {
+            Task { if await store.perform({ try await store.generate() }) { store.preferenceConfirmation = nil; options = true } }
+        } else {
+            options = true
+        }
+    }
 }
 
 private enum PlanEditEntry: Identifiable {

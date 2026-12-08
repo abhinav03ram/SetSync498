@@ -11,10 +11,48 @@ struct ScheduleOptionsContent: View {
     var onApplied: () -> Void = {}
     @Environment(AppStore.self) private var store
     @State private var pager = OptionPager()
+    private var revisionStale: Bool {
+        guard store.optionsGeneratedForGroupID == store.selectedGroupID,
+              store.optionsGeneratedForScheduleID == store.activeSchedule?.id,
+              let generatedRevision = store.optionsGeneratedForRevision,
+              let currentRevision = store.activeSchedule?.revision
+        else { return false }
+        return generatedRevision != currentRevision
+    }
+
+    private var preferencesStale: Bool {
+        guard store.optionsGeneratedForGroupID == store.selectedGroupID,
+              store.optionsGeneratedForScheduleID == store.activeSchedule?.id,
+              let generatedFingerprint = store.optionsGeneratedForMyPreferencesFingerprint
+        else { return false }
+        return generatedFingerprint != store.myPreferencesFingerprint
+    }
+
+    private var optionsStale: Bool { revisionStale || preferencesStale }
+
+    private var staleMessage: String {
+        if preferencesStale {
+            return "Your preferences changed since these options were generated. Regenerate to update recommendations for you."
+        }
+        return "Your plan changed since these options were generated. Regenerate to compare against the latest version."
+    }
+
     var body: some View {
         Screen {
+            if optionsStale {
+                StatusBanner(title: "Options out of date",
+                             message: staleMessage,
+                             symbol: "arrow.clockwise")
+                PrimaryButton(title: "Regenerate options", symbol: "sparkles", enabled: store.writable) {
+                    Task { await store.perform { try await store.generate() } }
+                }
+            }
+
             if store.options.isEmpty {
                 EmptyState(symbol: "rectangle.stack", title: "No feasible options", message: "Try relaxing a constraint or adding more preferences.")
+                PrimaryButton(title: "Generate options", symbol: "sparkles", enabled: store.writable) {
+                    Task { await store.perform { try await store.generate() } }
+                }
             } else if store.options.indices.contains(pager.index) {
                 HStack {
                     Button { pager.previous() } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44).background(.quaternary, in: Circle()) }
@@ -75,7 +113,7 @@ struct OptionReviewView: View {
     @State private var confirm = false
     var body: some View {
         Screen {
-            StatusBanner(title: "Group plan · preview", message: "This option has not been applied. It will replace the group’s active plan.", symbol: "person.3")
+            StatusBanner(title: "Group plan · preview", message: "Review this option before applying it to the group.", symbol: "person.3")
             Text(option.optionType.replacingOccurrences(of: "_", with: " ").capitalized).font(.title2.bold())
             Eyebrow("Proposed agenda")
             ForEach(store.details(option).items.sorted { FestivalClock.before($0.startTime, $1.startTime) }) { item in Card { AgendaRow(item: item) } }
