@@ -84,6 +84,7 @@ REQUIRED_KEYS = {
     "break": ["start", "end", "duration_minutes"],
     "time_window": [],
     "togetherness": [],
+    "objective": ["strategy"],
     "max_walking_time": [],
     "meetup": ["location", "time"],
 }
@@ -218,7 +219,7 @@ def parse_text(db, group_id, user_id, text):
 
 # ---------------------------------------------------------------- negotiating the options
 
-# The second LLM role. The engine lists each member's tradeoffs in an option ("Arrives 10 min late to ...").
+# The second LLM role. The engine lists each member's tradeoffs in an option ("Misses must-see Nova ... to see Echo instead").
 # The coordinator reads them and proposes one new constraint; the engine, used as its tool, builds new options.
 # The LLM never writes a schedule.
 
@@ -228,8 +229,8 @@ COORDINATOR_PROMPT = """You coordinate a festival group's schedule.
 You get the numbered tradeoffs the current plan makes. Pick one that a new constraint can remove.
 Reply with JSON only: {"tradeoff": <number>, "draft": {...}}.
 The draft is a constraint for the member who has that tradeoff. It has "type", one of:
-max_walking_time ("max_minutes": 0 keeps them at one stage, so they never arrive late),
-required_artist ("artist": an artist they must not miss), excluded_artist ("artist": an artist they will not sit through)."""
+excluded_artist ("artist": an artist they give up: one they sit through, or one of two must-sees that play at the same time),
+required_artist ("artist": an artist they must not miss)."""
 
 
 def tradeoffs_in(option):

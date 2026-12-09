@@ -23,46 +23,27 @@ final class GroupAttendanceTests: XCTestCase {
         XCTAssertEqual(personal.map(\.id), ["schedule-a", "schedule-b"], "Only the group view collapses overlaps")
     }
 
-    @MainActor func testDemoGroupViewReflectsEveryMembersPersonalPlan() async throws {
+    @MainActor func testGroupViewIsTheSharedAgendaWhateverMembersPlan() async throws {
         let store = AppStore(repository: MockRepository())
         await store.start()
         try await store.resetDemo(.split)
         store.scope = .group
-        let alex = DemoFixture.id(1), sam = DemoFixture.id(2), jordan = DemoFixture.id(3), daniel = DemoFixture.id(4)
-        let agenda = store.groupAgenda
-        func entry(_ performance: Int) -> ScheduleItem? { agenda.first { $0.performanceId == DemoFixture.id(performance) } }
-
-        // Harbor is still on the shared agenda, but nobody is going.
-        XCTAssertTrue(store.groupItems.contains { $0.performanceId == DemoFixture.id(46) })
-        XCTAssertNil(entry(46))
-        // Mira Sol: only the two people still going.
-        XCTAssertEqual(entry(47).map(store.attendees), [alex, sam])
-        XCTAssertEqual(entry(47)?.isInherited, true)
-        // The shared break: everyone.
-        let rest = try XCTUnwrap(agenda.first { $0.itemType == "break" && $0.breakName == nil })
-        XCTAssertEqual(store.attendees(rest), [alex, sam, jordan, daniel])
-
-        // Around 19:00 all four are somewhere different: one split with a lane each.
-        let splits = ScheduleAgendaDay.build(items: store.visibleItems, meetups: [], groupID: store.selectedGroupID, splits: true)
-            .flatMap(\.items).compactMap { entry -> [ScheduleItem]? in
-                if case .split(let items) = entry { return items } else { return nil }
-            }
-        let fourWay = try XCTUnwrap(splits.first { $0.count == 4 })
-        XCTAssertEqual(Set(fourWay.flatMap(store.attendees)), [alex, sam, jordan, daniel])
-        XCTAssertTrue(fourWay.allSatisfy { store.attendees($0).count == 1 })
-        XCTAssertEqual(fourWay.first { $0.breakName == "Tacos" }?.isInherited, false)
+        // In this demo every member changed their own plan: nobody still goes to Harbor, and one added a Tacos break.
+        XCTAssertEqual(store.groupAgenda, store.groupItems)
+        XCTAssertTrue(store.groupAgenda.contains { $0.performanceId == DemoFixture.id(46) })
+        XCTAssertFalse(store.groupAgenda.contains { $0.breakName == "Tacos" })
     }
 
-    @MainActor func testSavingAPersonalPlanUpdatesTheGroupView() async throws {
+    @MainActor func testSavingAPersonalPlanLeavesTheGroupViewAlone() async throws {
         let store = AppStore(repository: MockRepository())
         await store.start()
-        let nova = try XCTUnwrap(store.groupAgenda.first { $0.performanceId == DemoFixture.id(40) })
-        XCTAssertTrue(store.attendees(nova).contains(DemoFixture.userID))
+        let before = store.groupAgenda
+        XCTAssertTrue(before.contains { $0.performanceId == DemoFixture.id(40) })
 
         try await store.savePersonal(store.personalItems.filter { $0.performanceId != DemoFixture.id(40) })
         XCTAssertEqual(store.notice, "Saved to your plan.")
-        let after = try XCTUnwrap(store.groupAgenda.first { $0.performanceId == DemoFixture.id(40) })
-        XCTAssertFalse(store.attendees(after).contains(DemoFixture.userID))
+        XCTAssertFalse(store.personalItems.contains { $0.performanceId == DemoFixture.id(40) })
+        XCTAssertEqual(store.groupAgenda, before)
     }
 
     @MainActor func testInitials() async {

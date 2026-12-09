@@ -19,8 +19,8 @@ detect_conflicts(items, walking_minutes=10) -> list[dict]
 score_schedule(assignments, performances, preferences, members=None) -> dict
 suggest_replacements(data, user_id, current_performance_ids, drop_performance_id=None, limit=3) -> list[dict]
 
-Scoring: must_see=+3, interested=+1, unrated=0, skip=-2 per member per set,
-scaled by the share of the set a member actually sees (after walking).
+Scoring: must_see=+3, interested=+1, unrated=0, skip=-2 per member per set.
+A set on another stage is only planned when the walk fits before it starts.
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ from .models import ScheduleOption
 WEIGHTS = {"must_see": 3.0, "interested": 1.0, "skip": -2.0}
 UNRATED_WEIGHT = 0.0
 DEFAULT_WALK_MINUTES = 10      # assumed walk between two different stages
-MAX_LATE_FRACTION = 0.5        # a set is only planned if you see at least half of it
+MAX_LATE_FRACTION = 0.0        # share of a set a walk may cost; 0: the walk must fit before the set starts
 MEETUP_MINUTES = 15            # length of a meetup taken from a `meetup` constraint
 STAGE_BONUS = 0.5              # planning bonus for a member's preferred stage
 WALK_PENALTY = 0.5             # planning penalty per stage change for "walk as little as possible"
@@ -167,6 +167,7 @@ class Context:
     walk_minutes: float
     zone: tzinfo = timezone.utc
     together_requested: bool = False
+    objective: str | None = None   # the one strategy to plan with, from an `objective` constraint
     notes: list = field(default_factory=list)
     applied: list = field(default_factory=list)
 
@@ -244,6 +245,7 @@ CONSTRAINT_HANDLERS = {
     "max_walking_time": _max_walking,
     "meetup": _meetup,
     "togetherness": None,
+    "objective": None,
 }
 
 
@@ -279,6 +281,10 @@ def apply_constraint(ctx: Context, constraint) -> None:
     try:
         if kind == "togetherness":
             ctx.together_requested = True
+        elif kind == "objective":
+            if params["strategy"] not in STRATEGY_ORDER:
+                raise ValueError("unknown strategy")
+            ctx.objective = params["strategy"]
         else:
             for member in targets:
                 CONSTRAINT_HANDLERS[kind](ctx, member, params)
@@ -644,7 +650,7 @@ def alternative(ctx: Context, only: dict) -> list:
     found = []
     for skipped in only["selected_performance_ids"]:
         fewer = replace(ctx, slots=[s for s in ctx.slots if s.id != skipped])
-        raw = raw_strategies(fewer)["balanced"]
+        raw = raw_strategies(fewer)[only["strategy"]]
         plans = {m.user_id: finalize(ctx, m, raw[m.user_id]) for m in ctx.members}
         details, score = describe(ctx, "alternative", plans)
         missed = {artist for member in details["members"] for artist in member["missed_must_see_artist_ids"]}
@@ -662,6 +668,7 @@ def generate_options(data: dict) -> list[ScheduleOption]:
     constraints ({user_id, type, parameters}), optional walking_minutes, optional timezone (the
     festival's IANA zone, used for clock times in tradeoff text; default UTC). Other keys are ignored.
     Options come back ranked by score, highest first; equal scores put fewer stage changes first.
+    An `objective` constraint ({"strategy": one of STRATEGY_ORDER}) plans with that strategy only.
     When every strategy gives the same schedule, an `alternative` option is added if another feasible
     schedule exists (one that still has every required artist). Returns [] when there is nothing to plan.
     """
@@ -672,6 +679,9 @@ def generate_options(data: dict) -> list[ScheduleOption]:
     kept: list = []
     signatures: dict = {}
     for key in STRATEGY_ORDER:
+        # A selected objective plans with that strategy only; the alternative below is then the second option.
+        if ctx.objective and key != ctx.objective:
+            continue
         plans = {m.user_id: finalize(ctx, m, raw[key][m.user_id]) for m in ctx.members}
         if not any(plan["visits"] for plan in plans.values()): # skip if nobody has any sets
             continue

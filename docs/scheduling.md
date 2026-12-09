@@ -24,7 +24,7 @@ Shared rows have `schedule_items.is_personal = 0`. A shared row without a user I
 
 Personal rows have `is_personal = 1`. A member without a snapshot inherits group-wide entries and their assigned split entries. The first personal save creates an authoritative snapshot of the member's submitted items. This includes an intentionally empty snapshot. Shared agenda edits never alter it. Personal history is scoped to the authenticated caller.
 
-Group attendance combines every member's effective personal plan. It is read-only and computed on each read, so no table stores it. Each performance or break that at least one member attends becomes one entry, with `attendee_ids` in membership order. Performances match on `performance_id`, and breaks match on name, location and exact times. An entry nobody attends is omitted. An entry that exists only in personal plans is included with `is_inherited = false`. A shared entry keeps its shared row's ID, which lets the organizer's editor open it. Its times span the earliest arrival to the latest departure among its attendees. Personal saves never change the shared rows; they only change attendance.
+The app's group view lists the shared agenda (`items`) as it is, so a member's personal changes never alter it. The API also returns group attendance, which the app does not display: it combines every member's effective personal plan. It is read-only and computed on each read, so no table stores it. Each performance or break that at least one member attends becomes one entry, with `attendee_ids` in membership order. Performances match on `performance_id`, and breaks match on name, location and exact times. An entry nobody attends is omitted. An entry that exists only in personal plans is included with `is_inherited = false`. A shared entry keeps its shared row's ID, which lets the organizer's editor open it. Its times span the earliest arrival to the latest departure among its attendees. Personal saves never change the shared rows; they only change attendance.
 
 ### Shared agenda API
 
@@ -51,8 +51,8 @@ Strategies (duplicates removed, so 0–3 options; returned ranked by score, high
 | `max_must_sees` | Same with a +10 bonus for must-sees and only 0.25 per friend. |
 | `max_together` | One shared path for the whole group (sum of everyone's points + 1 per extra attendee). Members sit out only sets they are blocked from. |
 
-Assumptions: changing stages takes `walking_minutes`, `DEFAULT_WALK_MINUTES = 10` unless the route passes another value (no walking data in the schema). Walking can make you late;
-a set is only planned when at least 50% of it can be seen, and the item's `start_time` is the arrival time.
+Assumptions: changing stages takes `walking_minutes`, `DEFAULT_WALK_MINUTES = 10` unless the route passes another value (no walking data in the schema). A set on another
+stage is only planned when the walk fits before it starts (`MAX_LATE_FRACTION = 0`), so nobody is planned to arrive late.
 
 Constraints (types from Agent 5's `docs/ai.md`; `user_id` null = everyone):
 
@@ -64,6 +64,7 @@ Constraints (types from Agent 5's `docs/ai.md`; `user_id` null = everyone):
 | `break` | a free gap of `duration_minutes` inside `start`–`end`; lowest-value sets in the window are dropped until it fits; persisted as a `break` item |
 | `time_window` | only sets fully inside the window |
 | `togetherness` | doubles the friend bonus in `balanced` |
+| `objective` | `strategy`: plan with that one strategy only; the second option is then the `alternative` |
 | `max_walking_time` | `max_minutes`: no stage change needing a longer walk; null: penalty per stage change |
 | `meetup` | 15-minute busy slot at `time`; overlapping sets are blocked; persisted as a `meetup` item |
 
@@ -78,11 +79,11 @@ Unknown or invalid constraints are ignored and listed in `feasibility.notes`.
   "assignments": {"<user_id>": ["<performance_id>", "..."]},
   "members": [{"user_id": "...", "score": 4.83, "ideal_score": 4.83, "satisfaction": 1.0,
                "must_sees_covered": 1, "must_sees_total": 1, "missed_must_see_artist_ids": [],
-               "performance_ids": ["..."], "stage_changes": 1, "tradeoffs": ["Arrives 10 min late to Vale (Canopy, 15:00-16:00) ..."]}],
+               "performance_ids": ["..."], "stage_changes": 1, "tradeoffs": ["Misses must-see Echo (Canopy, 14:00-15:00) to see Nova instead"]}],
   "metrics": {"total_score": 19.83, "must_sees_covered": 3, "must_sees_total": 3, "shared_ratio": 0.929, "fairness": 1.0, "stage_changes": 1},
   "items": [{"item_type": "performance", "performance_id": "...", "user_id": null, "start_time": "...", "end_time": "...", "label": "...", "stage_id": "..."}],
   "feasibility": {"feasible": true, "checks": ["..."], "problems": [], "notes": []},
-  "assumptions": {"weights": {"must_see": 3.0, "interested": 1.0, "skip": -2.0, "unrated": 0.0}, "walking_minutes_between_stages": 10, "max_late_fraction": 0.5, "meetup_minutes": 15},
+  "assumptions": {"weights": {"must_see": 3.0, "interested": 1.0, "skip": -2.0, "unrated": 0.0}, "walking_minutes_between_stages": 10, "max_late_fraction": 0.0, "meetup_minutes": 15},
   "constraints_applied": [{"user_id": null, "type": "break", "parameters": {}}],
   "same_as": ["max_must_sees"]
 }
