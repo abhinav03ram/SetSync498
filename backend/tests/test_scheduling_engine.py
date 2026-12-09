@@ -141,6 +141,18 @@ def test_a_set_is_only_planned_when_the_walk_fits():
     assert member(d, A)["tradeoffs"] == []
 
 
+def test_second_option_when_a_strategy_loses_a_required_artist():
+    echo = [{"user_id": C, "type": "required_artist", "parameters": {"artist_id": "echo"}}]
+    options = engine.generate_options(split_data(constraints=echo))
+    # Only Max Must-Sees gives C Echo. The other strategies are left out and an alternative takes their place.
+    assert [o.option_type for o in options] == ["max_must_sees", "alternative"]
+    for d in details(options).values():
+        assert "p2" in d["assignments"][C]
+    # Nova plays during Echo. When no strategy can give C both, the options stay, for the caller to explain.
+    both = echo + [{"user_id": C, "type": "required_artist", "parameters": {"artist_id": "nova"}}]
+    assert len(engine.generate_options(split_data(constraints=both))) >= 1
+
+
 def test_objective_plans_with_the_selected_strategy_only():
     together = [{"user_id": None, "type": "objective", "parameters": {"strategy": "max_together"}}]
     options = engine.generate_options(split_data(constraints=together))

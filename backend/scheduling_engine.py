@@ -644,18 +644,26 @@ def rank(option):
     return (-score, details["metrics"]["stage_changes"])
 
 
+def loses_required(ctx: Context, details: dict) -> bool:
+    """True when a member of this plan misses an artist they are required to see: their own constraint, or the whole group's (no owner)."""
+    for constraint in ctx.applied:
+        for member in details["members"]:
+            mine = constraint["type"] == "required_artist" and constraint["user_id"] in (None, member["user_id"])
+            if mine and str(constraint["parameters"]["artist_id"]) in member["missed_must_see_artist_ids"]:
+                return True
+    return False
+
+
 def alternative(ctx: Context, only: dict) -> list:
-    """A second option when every strategy gives the same schedule: plan again without one of its sets."""
-    required = {str(c["parameters"]["artist_id"]) for c in ctx.applied if c["type"] == "required_artist"}
+    """A second option when only one schedule is left: plan again without one of its sets."""
     found = []
     for skipped in only["selected_performance_ids"]:
         fewer = replace(ctx, slots=[s for s in ctx.slots if s.id != skipped])
         raw = raw_strategies(fewer)[only["strategy"]]
         plans = {m.user_id: finalize(ctx, m, raw[m.user_id]) for m in ctx.members}
         details, score = describe(ctx, "alternative", plans)
-        missed = {artist for member in details["members"] for artist in member["missed_must_see_artist_ids"]}
         # Keep it only if somebody still sees a set, nothing clashes, and no required artist is lost.
-        if details["selected_performance_ids"] and details["feasibility"]["feasible"] and not missed & required:
+        if details["selected_performance_ids"] and details["feasibility"]["feasible"] and not loses_required(ctx, details):
             found.append(("alternative", details, score))
     return sorted(found, key=rank)[:1]
 
@@ -669,8 +677,9 @@ def generate_options(data: dict) -> list[ScheduleOption]:
     festival's IANA zone, used for clock times in tradeoff text; default UTC). Other keys are ignored.
     Options come back ranked by score, highest first; equal scores put fewer stage changes first.
     An `objective` constraint ({"strategy": one of STRATEGY_ORDER}) plans with that strategy only.
-    When every strategy gives the same schedule, an `alternative` option is added if another feasible
-    schedule exists (one that still has every required artist). Returns [] when there is nothing to plan.
+    A strategy that loses a required artist is left out when another keeps it. When one schedule is left,
+    an `alternative` option is added if another feasible schedule exists (one that still has every
+    required artist). Returns [] when there is nothing to plan.
     """
     ctx = build_context(data)
     if not ctx.members or not ctx.slots:
@@ -694,6 +703,10 @@ def generate_options(data: dict) -> list[ScheduleOption]:
             continue
         signatures[signature] = details
         kept.append((key, details, score))
+    # An option that loses a required artist is left out, unless every option does: the caller then explains why.
+    valid = [option for option in kept if not loses_required(ctx, option[1])]
+    if valid:
+        kept = valid
     if len(kept) == 1:
         kept += alternative(ctx, kept[0][1])
     kept.sort(key=rank)
