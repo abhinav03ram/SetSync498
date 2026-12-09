@@ -103,11 +103,13 @@ the plan gives up. Each is stored after the engine's summary as the option's `ex
 
 If an LLM call in step 1 or 2 fails or its answer cannot be used, the options are returned as they are at that point.
 
-**3. The check of the request (`check_request` in `ai_explain.py`).** If an artist the member required
-(`required_artist`) is missing from their plan in an option, no options are returned: it raises 422 with the engine's own
-reasons, e.g. "Your request cannot be met: Misses must-see Echo (Canopy, 09:00-10:00) to see Nova instead."
-The same happens when the engine finds no room for a member's break ("No room for dinner break between 18:00 and 20:00")
-or could not apply a constraint because of its parameters (a 30-minute break in a 10-minute window).
+**3. The check of the request (`check_request` in `ai_explain.py`).** An option is not shown if an artist a member
+required (`required_artist`, their own or the whole group's) is missing from that member's plan, if the engine found no
+room for a member's break ("No room for dinner break between 18:00 and 20:00"), or if it could not apply a constraint
+because of its parameters (a 30-minute break in a 10-minute window). `unmet_requests` lists these reasons for one option.
+If no option is left it raises 422 with the first option's reasons, e.g. "Your request cannot be met: Misses must-see
+Echo (Canopy, 09:00-10:00) to see Nova instead." The coordinator loop uses the same check: a proposal that takes away
+an artist a member required is not kept.
 The member can delete or change that constraint and generate again.
 
 Repeating the flow refines the schedule: saved constraints add up, and the coordinator works on each new set of options.
@@ -132,10 +134,10 @@ The lineup is turned into Agent 4's `Slot` objects (`load_slots`: sorted by star
 `Nova (Grove, 09:00-10:00)` in festival time). For each two chosen sets in a row, one of:
 
 - they overlap: both labels and the minutes shared;
-- they are on different stages and the gap is shorter than `walking_minutes` (the app sends its walking allowance): the minutes left to walk.
+- they are on different stages and the gap is shorter than `walking_minutes` (the app sends its walking allowance): both labels, the gap and the walk.
 
 Then a recommendation for each choice the user has (keep the first set, or keep the second). `recommend` asks Agent 4's
-`suggest_replacements` for the sets that play during the dropped set and fit next to the kept one, ranked by the user's own
+`suggest_replacements` for the sets that play during the dropped set and fit next to every other chosen set, ranked by the user's own
 preferences, and takes the first one the user has not marked skip (the engine only offers sets the user reaches on time):
 "To keep Nova, you could swap Vale for Lumen (Grove, 10:00-11:00)." The suggestion can be the same artist's other set,
 i.e. an alternative time. When no set qualifies it says so: "If you keep Vale, no other set fits in place of Nova."
@@ -152,8 +154,7 @@ selection with an overlap is explained before it is saved (an overlap cannot be 
 - Parameter values are not validated, and performance ids that are not on the group's lineup are ignored by explain-conflict.
 - No walking-time data in the schema: every pair of stages is the same walk, the app's walking allowance
   (`walking_minutes`, default 10). The app sends it to both generate routes and to explain-conflict.
-- A recommendation only looks at the two sets in conflict, not at the rest of the user's plan.
-- A missing required artist counts as a request that cannot be met only for the member who generates the options.
+- When a plan has two separate conflicts, neither gets a recommendation: the engine fits a replacement next to the other chosen sets, and those still conflict.
 - The coordinator only sees the tradeoffs of one option, and "better" only means fewer tradeoffs: an adjusted plan can score
   lower on other measures (time with friends, total preference points).
 - A `max_walking_time` below the walk between stages keeps a member at one stage.
