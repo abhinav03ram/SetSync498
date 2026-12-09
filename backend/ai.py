@@ -15,8 +15,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from .models import SchedulingConstraint
 from .schemas import APIError, ConflictRequest, ConstraintCreateRequest, ExplanationResponse, NaturalLanguageRequest, ParsedConstraintResponse, ScheduleGenerationResponse
 from .dependencies import get_db, require_member
-from .scheduling_engine import festival_zone, generate_schedule_options, load_scheduling_data, parse_time, store_options
-from .ai_explain import check_required_artists, explain_conflicts
+from .scheduling_engine import DEFAULT_WALK_MINUTES, festival_zone, generate_schedule_options, load_scheduling_data, parse_time, store_options
+from .ai_explain import check_request, explain_conflicts
 
 router = APIRouter(prefix="/api/v1", tags=["ai"], responses={501: {"model": APIError}})
 
@@ -56,11 +56,12 @@ def delete_constraint(group_id: UUID, constraint_id: UUID, user=Depends(require_
 
 
 @router.post("/groups/{group_id}/ai/suggest-schedules", response_model=ScheduleGenerationResponse)
-def suggest_schedules(group_id: UUID, body: NaturalLanguageRequest, user=Depends(require_member), db=Depends(get_db)):
+def suggest_schedules(group_id: UUID, body: NaturalLanguageRequest, walking_minutes: int = DEFAULT_WALK_MINUTES, user=Depends(require_member), db=Depends(get_db)):
     typed_constraints = parse_text(db, group_id, user["id"], body.text)
     # The engine adds the typed constraints to the saved ones for this run; the typed ones are not saved.
-    options = generate_schedule_options(group_id, typed_constraints, db)
-    options = refine(db, group_id, user["id"], typed_constraints, options)
+    # walking_minutes is the app's walking allowance (a query parameter): the walk between two stages.
+    options = generate_schedule_options(group_id, typed_constraints, db, walking_minutes)
+    options = refine(db, group_id, user["id"], typed_constraints, options, walking_minutes)
     # Store the options so one can be applied with POST /schedule-options/{option_id}/apply.
     store_options(db, options)
     return ScheduleGenerationResponse(options=options)
@@ -69,7 +70,7 @@ def suggest_schedules(group_id: UUID, body: NaturalLanguageRequest, user=Depends
 @router.post("/groups/{group_id}/ai/explain-conflict", response_model=ExplanationResponse)
 def explain_conflict(group_id: UUID, body: ConflictRequest, user=Depends(require_member), db=Depends(get_db)):
     performance_ids = [str(performance_id) for performance_id in body.performance_ids]
-    explanation = explain_conflicts(db, group_id, user["id"], performance_ids)
+    explanation = explain_conflicts(db, group_id, user["id"], performance_ids, body.walking_minutes)
     return ExplanationResponse(explanation=explanation)
 
 
@@ -246,7 +247,7 @@ def fewest_tradeoffs(options):
     return min(options, key=lambda option: len(tradeoffs_in(option)))
 
 
-def negotiate(db, group_id, constraints, options):
+def negotiate(db, group_id, constraints, options, walking_minutes):
     """Up to MAX_ROUNDS times: the coordinator proposes a constraint and the engine runs again. Returns the options to show."""
     lineup = load_lineup(db, group_id)
     for round_number in range(MAX_ROUNDS):
@@ -260,7 +261,7 @@ def negotiate(db, group_id, constraints, options):
         # The constraint belongs to the member whose tradeoff the coordinator picked.
         user_id = tradeoffs[answer["tradeoff"] - 1][0]
         constraints = constraints + build_constraints([answer["draft"]], lineup, user_id)
-        new_options = generate_schedule_options(group_id, constraints, db)
+        new_options = generate_schedule_options(group_id, constraints, db, walking_minutes)
         best = fewest_tradeoffs(new_options)
         # Keep the change only if it leaves fewer tradeoffs than before.
         if len(tradeoffs_in(best)) >= len(tradeoffs):
@@ -286,19 +287,20 @@ def explain(options):
     answer = ask_llm(EXPLAINER_PROMPT, "\n".join(lines))
     for option, explanation in zip(options, answer["explanations"]):
         details = json.loads(option.details_json)
-        details["explanation"] = explanation
+        # The engine's summary comes first: it says when this is the only option, and the app shows `explanation` in its place.
+        details["explanation"] = f"{details['summary']} {explanation}"
         option.details_json = json.dumps(details)
     return options
 
 
-def refine(db, group_id, user_id, constraints, options):
-    """What both generate routes do with the engine's options: the coordinator loop, the explainer, then the check of the member's request."""
+def refine(db, group_id, user_id, constraints, options, walking_minutes):
+    """What both generate routes do with the engine's options: the coordinator loop, the explainer, then the check of the request."""
     try:
-        options = negotiate(db, group_id, constraints, options)
+        options = negotiate(db, group_id, constraints, options, walking_minutes)
         options = explain(options)
     except (HTTPException, LookupError, TypeError, ValueError):
         # Fallback: if an LLM call fails or its answer cannot be used, the options go out as they are at that point.
         pass
-    # An option that leaves out an artist the member required is not shown; the request fails with the reason.
-    check_required_artists(options, user_id)
+    # An option that cannot meet a request (a required artist, a break) is not shown; the request fails with the reason.
+    check_request(options, user_id)
     return options

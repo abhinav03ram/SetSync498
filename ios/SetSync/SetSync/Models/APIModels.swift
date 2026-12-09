@@ -170,6 +170,7 @@ struct AuthResponse: Codable, Sendable {
 
 struct ConflictRequest: Codable, Sendable {
     let performanceIds: [String]
+    let walkingMinutes: Int
 }
 
 struct ConstraintCreateRequest: Codable, Sendable {

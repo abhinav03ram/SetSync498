@@ -1,7 +1,7 @@
 """Explanations built from the group's data, without the LLM.
 
-explain_conflicts:      why chosen sets conflict, and a set to see instead (route POST /ai/explain-conflict).
-check_required_artists: why a member's request cannot be met, raised instead of returning options (called from refine in ai.py).
+explain_conflicts: why chosen sets conflict, and a set to see instead (route POST /ai/explain-conflict).
+check_request:     why a request cannot be met, raised instead of returning options (called from refine in ai.py).
 """
 import json
 from fastapi import HTTPException
@@ -22,9 +22,11 @@ def recommend(data, user_id, kept, dropped, labels):
     return f"If you keep {kept.artist_name}, no other set fits in place of {dropped.artist_name}."
 
 
-def explain_conflicts(db, group_id, user_id, performance_ids):
-    """For sets that follow each other: explain an overlap or a stage change, then recommend an alternative for each."""
+def explain_conflicts(db, group_id, user_id, performance_ids, walking_minutes):
+    """For sets that follow each other: explain an overlap or a walk that is too short, then recommend an alternative for each."""
     data = load_scheduling_data(db, group_id)
+    # The engine reads the walk between two stages from here when it looks for replacements.
+    data["walking_minutes"] = walking_minutes
     zone = festival_zone(data["timezone"])
     # load_slots parses the times, sorts by start, and gives each set a label like "Nova (Grove, 09:00-10:00)".
     slots = load_slots(data["performances"], zone)
@@ -36,11 +38,11 @@ def explain_conflicts(db, group_id, user_id, performance_ids):
             chosen.append(slot)
     lines = []
     for first, second in zip(chosen, chosen[1:]):
+        gap = round(minutes_between(first.end, second.start))
         if second.start < first.end:
             shared = round(minutes_between(second.start, min(first.end, second.end)))
             lines.append(f"{first.label()} and {second.label()} overlap by {shared} min.")
-        elif first.stage_id != second.stage_id:
-            gap = round(minutes_between(first.end, second.start))
+        elif first.stage_id != second.stage_id and gap < walking_minutes:
             lines.append(f"Going from {first.stage_name} to {second.stage_name} after {first.artist_name} leaves {gap} min to walk.")
         else:
             continue
@@ -48,7 +50,7 @@ def explain_conflicts(db, group_id, user_id, performance_ids):
         lines.append(recommend(data, user_id, first, second, labels))
         lines.append(recommend(data, user_id, second, first, labels))
     if not lines:
-        return "No conflicts found: these performances don't overlap and need no walk between stages."
+        return "No conflicts found: these performances don't overlap and leave enough time to walk between stages."
     return "\n".join(lines)
 
 
@@ -61,8 +63,8 @@ def member_plan(details, user_id):
             return member
 
 
-def check_required_artists(options, user_id):
-    """422 with the engine's reasons if an option leaves out an artist this member required."""
+def check_request(options, user_id):
+    """422 with the engine's reasons if an option leaves out an artist this member required, has no room for a break, or was built without a constraint."""
     for option in options:
         details = json.loads(option.details_json)
         plan = member_plan(details, user_id)
@@ -71,3 +73,15 @@ def check_required_artists(options, user_id):
                 if constraint["parameters"]["artist_id"] in plan["missed_must_see_artist_ids"]:
                     reasons = "; ".join(plan["tradeoffs"])
                     raise HTTPException(422, f"Your request cannot be met: {reasons}.")
+        # The engine lists a break it found no room for among a member's tradeoffs, and notes a constraint it could not apply.
+        unmet = []
+        for member in details["members"]:
+            for text in member["tradeoffs"]:
+                if text.startswith("No room for"):
+                    unmet.append(text)
+        for note in details["feasibility"]["notes"]:
+            if "invalid parameters" in note:
+                unmet.append(note)
+        if unmet:
+            reasons = "; ".join(unmet)
+            raise HTTPException(422, f"Your request cannot be met: {reasons}.")

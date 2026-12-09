@@ -143,10 +143,12 @@ def test_long_walk_or_walking_limit_prevents_stage_change():
     festival = [perf("p1", "nova", "grove", "14:00", "15:00"), perf("p2", "echo", "canopy", "15:00", "16:00")]
     table = prefs({A: {"nova": "must_see", "echo": "interested"}})
     far = details(engine.generate_options(data(festival, table, [A], walking_minutes=40)))
-    assert all(d["assignments"][A] == ["p1"] for d in far.values())
+    assert far["balanced"]["assignments"][A] == ["p1"]
+    assert all(len(d["assignments"][A]) == 1 for d in far.values())  # no option plans both sets
     limit = [{"user_id": A, "type": "max_walking_time", "parameters": {"max_minutes": 5}}]
     capped = details(engine.generate_options(data(festival, table, [A], constraints=limit)))
-    assert all(d["assignments"][A] == ["p1"] for d in capped.values())
+    assert capped["balanced"]["assignments"][A] == ["p1"]
+    assert all(len(d["assignments"][A]) == 1 for d in capped.values())
 
 
 def test_break_is_respected():
@@ -209,8 +211,13 @@ def test_alternative_option_when_strategies_agree():
     options = engine.generate_options(data(festival, prefs({A: {"nova": "interested", "echo": "interested"}}), [A]))
     assert [o.option_type for o in options] == ["balanced", "alternative"]
     assert [d["assignments"][A] for d in details(options).values()] == [["p2"], ["p1"]]
-    # The alternative never gives up a must-see, so here there is still only one option.
-    options = engine.generate_options(data(festival, prefs({A: {"nova": "must_see", "echo": "interested"}}), [A]))
+    # A must-see is a preference, so the schedule without it is still feasible and is ranked second.
+    table = prefs({A: {"nova": "must_see", "echo": "interested"}})
+    options = engine.generate_options(data(festival, table, [A]))
+    assert [o.option_type for o in options] == ["balanced", "alternative"]
+    # A required artist is a constraint: the alternative never gives it up, so here there is still only one option.
+    required = [{"user_id": A, "type": "required_artist", "parameters": {"artist_id": "nova"}}]
+    options = engine.generate_options(data(festival, table, [A], constraints=required))
     assert [o.option_type for o in options] == ["balanced"]
 
 

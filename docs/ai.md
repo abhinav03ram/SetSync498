@@ -6,7 +6,7 @@ Two code files, plus `backend/tests/test_ai.py`:
   the coordinator (it proposes a constraint and the engine builds the options again) and the explainer (it writes each
   option's explanation).
 - `backend/ai_explain.py`: the explanations built from the group's data without the LLM: conflicts between chosen sets
-  (`explain_conflicts`) and a request the plan cannot meet (`check_required_artists`).
+  (`explain_conflicts`) and a request the plan cannot meet (`check_request`).
 
 Built as a demo: the normal flows work on real data; unusual input is not handled specially (see Limitations).
 
@@ -19,7 +19,7 @@ Built as a demo: the normal flows work on real data; unusual input is not handle
 | GET | `/groups/{id}/constraints` | All constraints of the group. |
 | DELETE | `/groups/{id}/constraints/{cid}` | Delete one constraint of the group. |
 | POST | `/groups/{id}/ai/suggest-schedules` | Text → constraints for this run only, added to the saved ones → Agent 4 engine → options → `refine` (below) → options stored in `schedule_options`. |
-| POST | `/groups/{id}/ai/explain-conflict` | `performance_ids` → plain-text explanation and a recommended alternative, from real data. |
+| POST | `/groups/{id}/ai/explain-conflict` | `performance_ids`, optional `walking_minutes` (default 10) → plain-text explanation and a recommended alternative, from real data. |
 
 Errors: 403 not a member, 422 unknown constraint type / missing parameter / unknown artist or stage / nothing understood,
 502 the LLM call failed, its answer was not the expected JSON, or `AI_API_KEY` is not set.
@@ -97,13 +97,16 @@ The coordinator only proposes constraints; every schedule is built by the engine
 **2. The explainer (`explain`).** A third role (`EXPLAINER_PROMPT`) gets one line per option, e.g.
 "Plan 1: Balanced: 3 of 3 must-sees covered, ... Constraints: excluded_artist. Tradeoffs: Arrives 10 min late to Vale ...",
 and answers `{"explanations": ["...", "..."]}`: one or two sentences per option on what the constraints changed and what
-the plan gives up. Each is stored as the option's `explanation`, which the app shows under "Why this plan?".
+the plan gives up. Each is stored after the engine's summary as the option's `explanation`, which the app shows under
+"Why this plan?". The summary is kept because it says when only one option exists.
 
 If an LLM call in step 1 or 2 fails or its answer cannot be used, the options are returned as they are at that point.
 
-**3. The check of the member's request (`check_required_artists` in `ai_explain.py`).** If an artist the member required
+**3. The check of the request (`check_request` in `ai_explain.py`).** If an artist the member required
 (`required_artist`) is missing from their plan in an option, no options are returned: it raises 422 with the engine's own
 reasons, e.g. "Your request cannot be met: Misses must-see Echo (Canopy, 09:00-10:00) to see Nova instead."
+The same happens when the engine finds no room for a member's break ("No room for dinner break between 18:00 and 20:00")
+or could not apply a constraint because of its parameters (a 30-minute break in a 10-minute window).
 The member can delete or change that constraint and generate again.
 
 Repeating the flow refines the schedule: saved constraints add up, and the coordinator works on each new set of options.
@@ -127,7 +130,7 @@ The lineup is turned into Agent 4's `Slot` objects (`load_slots`: sorted by star
 `Nova (Grove, 09:00-10:00)` in festival time). For each two chosen sets in a row, one of:
 
 - they overlap: both labels and the minutes shared;
-- they are on different stages: the minutes left to walk.
+- they are on different stages and the gap is shorter than `walking_minutes` (the app sends its walking allowance): the minutes left to walk.
 
 Then a recommendation for each choice the user has (keep the first set, or keep the second). `recommend` asks Agent 4's
 `suggest_replacements` for the sets that play during the dropped set and fit next to the kept one, ranked by the user's own
@@ -135,7 +138,7 @@ preferences, and takes the first one the user reaches on time and has not marked
 "To keep Nova, you could swap Vale for Lumen (Grove, 10:00-11:00)." The suggestion can be the same artist's other set,
 i.e. an alternative time. When no set qualifies it says so: "If you keep Vale, no other set fits in place of Nova."
 
-"No conflicts found" when the sets neither overlap nor change stage.
+"No conflicts found" when the sets neither overlap nor leave too little time to change stage.
 
 In the app, "Explain this conflict" is on the fix sheet for the saved plan and on the "Review changes" screen, so a
 selection with an overlap is explained before it is saved (an overlap cannot be saved).
@@ -145,13 +148,13 @@ selection with an overlap is explained before it is saved (an overlap cannot be 
 - Multi-day festivals: a clock time always means the first day with sets.
 - Any group member can add or delete any constraint of the group; the app only offers "whole group" to the organizer.
 - Parameter values are not validated, and performance ids that are not on the group's lineup are ignored by explain-conflict.
-- No walking-time data in the schema: a stage change is reported with the gap in minutes, not judged against a walking time.
-  Recommendations use the engine's fixed 10-minute walk between stages; the app's own walking allowance is not sent to the backend.
+- No walking-time data in the schema: every pair of stages is the same walk, the app's walking allowance
+  (`walking_minutes`, default 10). The app sends it to both generate routes and to explain-conflict.
 - A recommendation only looks at the two sets in conflict, not at the rest of the user's plan.
-- Only a missing required artist counts as a request that cannot be met, and only for the member who generates the options.
+- A missing required artist counts as a request that cannot be met only for the member who generates the options.
 - The coordinator only sees the tradeoffs of one option, and "better" only means fewer tradeoffs: an adjusted plan can score
   lower on other measures (time with friends, total preference points).
-- The engine walks 10 minutes between stages, so a `max_walking_time` below 10 keeps a member at one stage.
+- A `max_walking_time` below the walk between stages keeps a member at one stage.
 - `suggest-schedules` makes up to 5 LLM calls (the parser, its one retry, one coordinator call per round, the explainer)
   and the generate route up to 3 (the coordinator's and the explainer's); the app waits 30 seconds.
 - Self-correction is one retry. The retry is also used when the user really named an artist the festival does not have.

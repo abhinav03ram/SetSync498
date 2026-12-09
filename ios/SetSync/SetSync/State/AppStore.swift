@@ -282,7 +282,9 @@ final class AppStore {
         let generatedScheduleID = activeSchedule?.id
         let generatedRevision = activeSchedule?.revision
         let generatedPreferencesFingerprint = myPreferencesFingerprint
-        let request = try aiText.map { try APIRequest.write(groupPath + "/ai/suggest-schedules", NaturalLanguageRequest(text: $0)) } ?? APIRequest(groupPath + "/schedule-options/generate", method: "POST")
+        var request = try aiText.map { try APIRequest.write(groupPath + "/ai/suggest-schedules", NaturalLanguageRequest(text: $0)) } ?? APIRequest(groupPath + "/schedule-options/generate", method: "POST")
+        // The engine plans with the walking allowance set under Planning inputs, the one the timing warnings use.
+        request.query = ["walking_minutes": String(UserDefaults.standard.object(forKey: "walkingMinutes") as? Int ?? 15)]
         let result: ScheduleGenerationResponse = try await repository.execute(request)
         options = result.options
         optionsGeneratedForGroupID = generatedGroupID
