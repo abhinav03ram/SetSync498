@@ -352,6 +352,48 @@ def test_required_artist_that_cannot_fit_is_explained_instead_of_options(client,
     assert "Echo (Canopy, 09:00-10:00) to see Nova instead" in response.json()["message"]
 
 
+def test_required_artists_are_checked_for_every_member(client, login):
+    login(CREATOR)
+    # Another member requires two artists who play at the same time: nobody is given options that leave one out.
+    client.post(CONSTRAINTS, json=constraint("required_artist", {"artist_id": NOVA}))
+    client.post(CONSTRAINTS, json=constraint("required_artist", {"artist_id": ECHO}))
+    response = client.post(f"{OPTIONS}/generate")
+    assert response.status_code == 422
+    assert "Your request cannot be met: Misses must-see" in response.json()["message"]
+
+
+def test_group_wide_required_artists_are_checked(client, login):
+    login(CREATOR)
+    # A constraint with no owner is the whole group's, so every member needs both sets.
+    for artist in (NOVA, ECHO):
+        client.post(CONSTRAINTS, json={**constraint("required_artist", {"artist_id": artist}), "user_id": None})
+    assert client.post(f"{OPTIONS}/generate").status_code == 422
+
+
+def test_option_that_misses_a_required_artist_is_dropped(client, login):
+    login(CREATOR)
+    # The third member requires Echo. Staying together would cost them Echo, so only the plan that gives it to them is shown.
+    client.post(CONSTRAINTS, json={**constraint("required_artist", {"artist_id": ECHO}), "user_id": uid(3)})
+    response = client.post(f"{OPTIONS}/generate")
+    assert response.status_code == 200
+    assert [option["option_type"] for option in response.json()["options"]] == ["balanced"]
+
+
+def test_coordinator_cannot_cancel_a_required_artist(client, login, llm, clash):
+    login(CREATOR)
+    # The organizer required Echo. The coordinator proposes that they give up Echo, which is not kept.
+    client.post(CONSTRAINTS, json={**constraint("required_artist", {"artist_id": ECHO}), "user_id": CREATOR})
+    llm.replies = [
+        {"tradeoff": 1, "draft": {"type": "excluded_artist", "artist": "Echo"}},
+        {"explanations": []},
+    ]
+    response = client.post(f"{OPTIONS}/generate")
+    assert response.status_code == 200
+    for plan in details_of(response):
+        assert [c["type"] for c in plan["constraints_applied"]] == ["required_artist"]
+        assert ECHO_SET in plan["assignments"][CREATOR]
+
+
 def test_break_that_cannot_fit_is_explained_instead_of_options(client, login):
     login(MEMBER)
     # A 30-minute break does not fit in a 10-minute window, so the engine cannot apply the constraint.
@@ -405,11 +447,22 @@ def test_explain_overlap_recommends_a_later_set(client, login, db_path):
 def test_explain_stage_change_recommends_an_alternative(client, login):
     login(MEMBER)
     text = explain(client, [VALE_SET, NOVA_SET]).json()["explanation"]
-    assert "Going from Grove to Canopy after Nova leaves 0 min to walk." in text
+    assert "Nova (Grove, 09:00-10:00) and Vale (Canopy, 10:00-11:00) are 0 min apart on different stages, and the walk takes 10 min." in text
     # Lumen plays on Nova's stage during Vale's hour, so swapping Vale for it needs no walk.
     assert "To keep Nova, you could swap Vale for Lumen (Grove, 10:00-11:00)." in text
     # The only other set during Nova's hour is Echo, which this member marked skip.
     assert "If you keep Vale, no other set fits in place of Nova." in text
+
+
+def test_recommendation_fits_the_rest_of_the_plan(client, login):
+    login(CREATOR)
+    # Lumen and Harbor are too far apart. Vale plays during Lumen on Harbor's stage, but Nova, also chosen, ends
+    # on the other stage the minute Vale starts, so Vale is not recommended.
+    text = explain(client, [NOVA_SET, LUMEN_SET, uid(45)]).json()["explanation"]
+    assert "If you keep Harbor, no other set fits in place of Lumen." in text
+    # Without Nova in the plan, Vale is the recommendation.
+    text = explain(client, [LUMEN_SET, uid(45)]).json()["explanation"]
+    assert "To keep Harbor, you could swap Lumen for Vale (Canopy, 10:00-11:00)." in text
 
 
 def test_explain_no_conflict(client, login):

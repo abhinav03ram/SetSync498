@@ -16,7 +16,7 @@ from .models import SchedulingConstraint
 from .schemas import APIError, ConflictRequest, ConstraintCreateRequest, ExplanationResponse, NaturalLanguageRequest, ParsedConstraintResponse, ScheduleGenerationResponse
 from .dependencies import get_db, require_member
 from .scheduling_engine import DEFAULT_WALK_MINUTES, festival_zone, generate_schedule_options, load_scheduling_data, parse_time, store_options
-from .ai_explain import check_request, explain_conflicts
+from .ai_explain import check_request, explain_conflicts, unmet_requests
 
 router = APIRouter(prefix="/api/v1", tags=["ai"], responses={501: {"model": APIError}})
 
@@ -264,8 +264,8 @@ def negotiate(db, group_id, constraints, options, walking_minutes):
         constraints = constraints + build_constraints([answer["draft"]], lineup, user_id)
         new_options = generate_schedule_options(group_id, constraints, db, walking_minutes)
         best = fewest_tradeoffs(new_options)
-        # Keep the change only if it leaves fewer tradeoffs than before.
-        if len(tradeoffs_in(best)) >= len(tradeoffs):
+        # Keep the change only if it leaves fewer tradeoffs than before and still meets every request.
+        if len(tradeoffs_in(best)) >= len(tradeoffs) or unmet_requests(best):
             break
         options = new_options
     return options
@@ -302,6 +302,5 @@ def refine(db, group_id, user_id, constraints, options, walking_minutes):
     except (HTTPException, LookupError, TypeError, ValueError):
         # Fallback: if an LLM call fails or its answer cannot be used, the options go out as they are at that point.
         pass
-    # An option that cannot meet a request (a required artist, a break) is not shown; the request fails with the reason.
-    check_request(options, user_id)
-    return options
+    # An option that cannot meet a request (a required artist, a break) is not shown; if none can, the request fails with the reason.
+    return check_request(options)
