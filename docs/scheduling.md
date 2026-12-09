@@ -38,12 +38,12 @@ Breaks may contain a marker with `map_id`, `x` and `y`. A new or moved marker us
 
 ## Generation
 
-`POST /schedule-options/generate` (no body) loads members, festival performances, preferences and saved
+`POST /schedule-options/generate` (no body; optional query `walking_minutes`, the app's walking allowance, default 10) loads members, festival performances, preferences and saved
 `scheduling_constraints`, computes options, stores them in `schedule_options` and returns them. Deterministic for the same data.
 
 Scores per member per set: `must_see=+3`, `interested=+1`, unrated `0`, `skip=-2`, scaled by the share of the set actually seen.
 
-Strategies (duplicates removed, so 0–3 options; returned ranked by score, highest first, and equal scores put fewer stage changes first). When every strategy gives the same schedule, the engine plans again without one of that schedule's sets and adds the best result as an `alternative` option, as long as it is feasible and loses no must-see:
+Strategies (duplicates removed, so 0–3 options; returned ranked by score, highest first, and equal scores put fewer stage changes first). When every strategy gives the same schedule, the engine plans again without one of that schedule's sets and adds the best result as an `alternative` option, as long as it is feasible and loses no required artist:
 
 | option_type | Idea |
 |---|---|
@@ -51,7 +51,7 @@ Strategies (duplicates removed, so 0–3 options; returned ranked by score, high
 | `max_must_sees` | Same with a +10 bonus for must-sees and only 0.25 per friend. |
 | `max_together` | One shared path for the whole group (sum of everyone's points + 1 per extra attendee). Members sit out only sets they are blocked from. |
 
-Assumptions: changing stages takes `DEFAULT_WALK_MINUTES = 10` (no walking data in the schema). Walking can make you late;
+Assumptions: changing stages takes `walking_minutes`, `DEFAULT_WALK_MINUTES = 10` unless the route passes another value (no walking data in the schema). Walking can make you late;
 a set is only planned when at least 50% of it can be seen, and the item's `start_time` is the arrival time.
 
 Constraints (types from Agent 5's `docs/ai.md`; `user_id` null = everyone):
@@ -97,7 +97,7 @@ All importable from `backend.scheduling` (re-exported) or `backend.scheduling_en
 
 ```python
 generate_options(data: dict) -> list[ScheduleOption]          # Agent 5 contract; computes only, does not store
-generate_schedule_options(group_id, constraints=None, db=None) -> list[ScheduleOption]  # loads data + saved constraints; opens its own connection if db is None
+generate_schedule_options(group_id, constraints=None, db=None, walking_minutes=10) -> list[ScheduleOption]  # loads data + saved constraints; opens its own connection if db is None
 load_scheduling_data(db, group_id) -> dict                      # raises LookupError for unknown groups
 store_options(db, options) -> None
 detect_conflicts(items, walking_minutes=10) -> list[dict]       # one person's items; type "overlap" or "walking"

@@ -79,7 +79,7 @@ struct PlanningInputsView: View {
                 ActionRow(title: "Preferences included", subtitle: "\(Set(store.preferences.map(\.userId)).count) of \(store.members.count) members", symbol: "person.3")
                 Divider()
                 Stepper("Walking allowance: \(walkMinutes) min", value: $walkMinutes, in: 5...60, step: 5)
-                Text("Used for timing warnings on your personal plan. Estimates only; check the official festival map.").font(.caption).foregroundStyle(.secondary)
+                Text("Used to generate plan options and for timing warnings on your personal plan. Estimates only; check the official festival map.").font(.caption).foregroundStyle(.secondary)
                 Stepper("Maximum acceptable walk: \(maximumWalk) min", value: $maximumWalk, in: 5...60, step: 5)
                 Button("Save maximum walking preference") { Task { await store.perform { try await store.saveConstraints([ConstraintCreateRequest(userId: store.user?.id, type: "max_walking_time", parametersJson: "{\"max_minutes\":\(maximumWalk)}")]) } } }.disabled(!store.writable)
             }

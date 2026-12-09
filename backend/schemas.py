@@ -139,6 +139,7 @@ class SpotifyConnectResponse(Model):
     authorization_url: str
 class ConflictRequest(Model):
     performance_ids: list[UUID]
+    walking_minutes: int = 10  # the app's walking allowance between two stages
 class ExplanationResponse(Model):
     explanation: str
 class APIError(Model):

@@ -353,7 +353,7 @@ struct PersonalPlanReviewView: View {
                 if let explanation { Card { Eyebrow("Explanation"); Text(explanation) } }
                 Button("Explain this conflict") {
                     let ids = issues.flatMap { [$0.first.performanceId, $0.second.performanceId] }.compactMap { $0 }
-                    Task { await store.perform { let result: ExplanationResponse = try await store.repository.execute(try .write(store.groupPath + "/ai/explain-conflict", ConflictRequest(performanceIds: ids))); explanation = result.explanation } }
+                    Task { await store.perform { let result: ExplanationResponse = try await store.repository.execute(try .write(store.groupPath + "/ai/explain-conflict", ConflictRequest(performanceIds: ids, walkingMinutes: walkingMinutes))); explanation = result.explanation } }
                 }.disabled(!store.writable)
             }
             if let walkingWarning {
@@ -489,7 +489,7 @@ struct TimingFixView: View {
                     }
                     if let explanation { Card { Eyebrow("AI explanation"); Text(explanation) } }
                     Button("Explain this conflict") {
-                        Task { await store.perform { let result: ExplanationResponse = try await store.repository.execute(try .write(store.groupPath + "/ai/explain-conflict", ConflictRequest(performanceIds: [issue.first.performanceId, issue.second.performanceId].compactMap { $0 }))); explanation = result.explanation } }
+                        Task { await store.perform { let result: ExplanationResponse = try await store.repository.execute(try .write(store.groupPath + "/ai/explain-conflict", ConflictRequest(performanceIds: [issue.first.performanceId, issue.second.performanceId].compactMap { $0 }, walkingMinutes: walkMinutes))); explanation = result.explanation } }
                     }.disabled(!store.writable)
                     Eyebrow("Recommended fixes · only your plan")
                     ForEach(WalkingReplacement.options(for: issue, items: store.personalItems,

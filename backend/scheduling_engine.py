@@ -9,9 +9,10 @@ generate_options(data) -> list[ScheduleOption]
     Agent 5's engine contract. `data` is the dict built by load_scheduling_data()
     (or Agent 5's load_scheduling_input()). Computes up to three options; it does
     not store them.
-generate_schedule_options(group_id, constraints=None, db=None) -> list[ScheduleOption]
+generate_schedule_options(group_id, constraints=None, db=None, walking_minutes=10) -> list[ScheduleOption]
     Loads the group's data (and saved constraints), adds `constraints`, and computes
-    options. Opens its own connection when `db` is None. Does not store options.
+    options with `walking_minutes` between two stages. Opens its own connection when
+    `db` is None. Does not store options.
 load_scheduling_data(db, group_id) -> dict
 store_options(db, options) -> None
 detect_conflicts(items, walking_minutes=10) -> list[dict]
@@ -639,15 +640,16 @@ def rank(option):
 
 def alternative(ctx: Context, only: dict) -> list:
     """A second option when every strategy gives the same schedule: plan again without one of its sets."""
+    required = {str(c["parameters"]["artist_id"]) for c in ctx.applied if c["type"] == "required_artist"}
     found = []
     for skipped in only["selected_performance_ids"]:
         fewer = replace(ctx, slots=[s for s in ctx.slots if s.id != skipped])
         raw = raw_strategies(fewer)["balanced"]
         plans = {m.user_id: finalize(ctx, m, raw[m.user_id]) for m in ctx.members}
         details, score = describe(ctx, "alternative", plans)
-        # Keep it only if somebody still sees a set, nothing clashes, and no must-see is lost.
-        if (details["selected_performance_ids"] and details["feasibility"]["feasible"]
-                and details["metrics"]["must_sees_covered"] >= only["metrics"]["must_sees_covered"]):
+        missed = {artist for member in details["members"] for artist in member["missed_must_see_artist_ids"]}
+        # Keep it only if somebody still sees a set, nothing clashes, and no required artist is lost.
+        if details["selected_performance_ids"] and details["feasibility"]["feasible"] and not missed & required:
             found.append(("alternative", details, score))
     return sorted(found, key=rank)[:1]
 
@@ -661,7 +663,7 @@ def generate_options(data: dict) -> list[ScheduleOption]:
     festival's IANA zone, used for clock times in tradeoff text; default UTC). Other keys are ignored.
     Options come back ranked by score, highest first; equal scores put fewer stage changes first.
     When every strategy gives the same schedule, an `alternative` option is added if another feasible
-    schedule exists. Returns [] when there is nothing to plan.
+    schedule exists (one that still has every required artist). Returns [] when there is nothing to plan.
     """
     ctx = build_context(data)
     if not ctx.members or not ctx.slots:
@@ -713,13 +715,14 @@ def load_scheduling_data(db, group_id) -> dict:
             "preferences": preferences, "constraints": constraints}
 
 
-def generate_schedule_options(group_id, constraints=None, db=None) -> list[ScheduleOption]:
+def generate_schedule_options(group_id, constraints=None, db=None, walking_minutes=DEFAULT_WALK_MINUTES) -> list[ScheduleOption]:
     """Load a group's data plus extra `constraints` and compute options (not stored)."""
     if db is None:
         from .database import transaction
         with transaction() as connection:
-            return generate_schedule_options(group_id, constraints, connection)
+            return generate_schedule_options(group_id, constraints, connection, walking_minutes)
     data = load_scheduling_data(db, group_id)
+    data["walking_minutes"] = walking_minutes
     data["constraints"].extend(normalize_constraint(c) for c in constraints or [])
     return generate_options(data)
 

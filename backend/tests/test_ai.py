@@ -310,9 +310,19 @@ def test_the_llm_explains_every_option(client, login, llm):
     assert system["content"] == ai.EXPLAINER_PROMPT
     plan_1 = message["content"].splitlines()[0]
     assert plan_1 == f"Plan 1: {balanced['summary']} Constraints: none. Tradeoffs: {LATE_TO_VALE}."
-    # The app shows `explanation` under "Why this plan?".
-    assert balanced["explanation"] == "Balanced covers every must-see."
-    assert together["explanation"] == "This one keeps the group together."
+    # The app shows `explanation` under "Why this plan?": the engine's summary, then the explainer's sentences.
+    assert balanced["explanation"] == f"{balanced['summary']} Balanced covers every must-see."
+    assert together["explanation"] == f"{together['summary']} This one keeps the group together."
+
+
+def test_generate_uses_the_apps_walking_allowance(client, login):
+    login(CREATOR)
+    # With the engine's 10-minute walk the organizer is late to Vale; with no walk between stages nobody is.
+    plans = details_of(client.post(f"{OPTIONS}/generate?walking_minutes=0"))
+    for plan in plans:
+        assert plan["assumptions"]["walking_minutes_between_stages"] == 0
+        for member in plan["members"]:
+            assert LATE_TO_VALE not in member["tradeoffs"]
 
 
 def test_required_artist_that_cannot_fit_is_explained_instead_of_options(client, login):
@@ -323,6 +333,27 @@ def test_required_artist_that_cannot_fit_is_explained_instead_of_options(client,
     assert response.status_code == 422
     assert "Your request cannot be met" in response.json()["message"]
     assert "Echo (Canopy, 09:00-10:00) to see Nova instead" in response.json()["message"]
+
+
+def test_break_that_cannot_fit_is_explained_instead_of_options(client, login):
+    login(MEMBER)
+    # A 30-minute break does not fit in a 10-minute window, so the engine cannot apply the constraint.
+    window = {"label": "dinner", "duration_minutes": 30, "start": "2026-11-12T12:00:00+00:00", "end": "2026-11-12T12:10:00+00:00"}
+    client.post(CONSTRAINTS, json=constraint("break", window))
+    response = client.post(f"{OPTIONS}/generate")
+    assert response.status_code == 422
+    assert "Your request cannot be met: Ignored break constraint" in response.json()["message"]
+
+
+def test_break_with_no_room_is_explained_instead_of_options(client, login):
+    login(MEMBER)
+    # A meetup fills the whole 15 minutes the break may use, so the engine finds no room for the break.
+    client.post(CONSTRAINTS, json=constraint("meetup", {"location": "Gate", "time": "2026-11-12T12:00:00+00:00"}))
+    window = {"label": "dinner", "duration_minutes": 15, "start": "2026-11-12T12:00:00+00:00", "end": "2026-11-12T12:15:00+00:00"}
+    client.post(CONSTRAINTS, json=constraint("break", window))
+    response = client.post(f"{OPTIONS}/generate")
+    assert response.status_code == 422
+    assert "Your request cannot be met: No room for dinner break between 07:00 and 07:15." in response.json()["message"]
 
 
 # ---------------------------------------------------------------- conflict explanation
@@ -368,7 +399,14 @@ def test_explain_no_conflict(client, login):
     login(MEMBER)
     # Same stage, back to back: nothing to explain and nothing to recommend.
     text = explain(client, [NOVA_SET, LUMEN_SET]).json()["explanation"]
-    assert text == "No conflicts found: these performances don't overlap and need no walk between stages."
+    assert text == "No conflicts found: these performances don't overlap and leave enough time to walk between stages."
+
+
+def test_explain_uses_the_apps_walking_allowance(client, login):
+    login(MEMBER)
+    # Vale starts on another stage the minute Nova ends: a conflict for a 10-minute walk, none when no walk is needed.
+    response = client.post(EXPLAIN, json={"performance_ids": [VALE_SET, NOVA_SET], "walking_minutes": 0})
+    assert response.json()["explanation"].startswith("No conflicts found")
 
 
 def test_ai_routes_require_membership(client, login, llm):
