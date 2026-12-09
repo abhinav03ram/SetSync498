@@ -65,8 +65,11 @@ final class AppStore {
     func canEdit(_ performance: Performance) -> Bool { performance.groupId != nil && performance.groupId == selectedGroupID }
     var activeSchedule: Schedule? { schedules.first(where: \.isActive) }
     var canEditGroupSchedule: Bool { isOrganizer && !offline && activeSchedule?.items != nil }
+    /// The shared agenda as the organizer edits it.
     var groupItems: [ScheduleItem] { activeSchedule?.items ?? [] }
-    var visibleItems: [ScheduleItem] { (scope == .mine ? personalItems : groupItems).sorted { FestivalClock.before($0.startTime, $1.startTime) } }
+    /// What the group is actually doing: sets nobody attends drop out, personal additions join.
+    var groupAgenda: [ScheduleItem] { activeSchedule?.attendance ?? groupItems }
+    var visibleItems: [ScheduleItem] { (scope == .mine ? personalItems : groupAgenda).sorted { FestivalClock.before($0.startTime, $1.startTime) } }
     var days: [String] { Array(Set(performances.map { FestivalClock.dayKey($0.startTime) })).sorted() }
     var hasSavedCopy: Bool { FileManager.default.fileExists(atPath: cacheURL.path) }
     var writable: Bool { !offline && !busy }
@@ -85,7 +88,16 @@ final class AppStore {
     func performance(_ item: ScheduleItem) -> Performance? { performances.first { $0.id == item.performanceId } }
     func title(_ item: ScheduleItem) -> String { performance(item).map { artist($0.artistId) } ?? item.breakName ?? item.itemType.capitalized }
     func subtitle(_ item: ScheduleItem) -> String { performance(item).map { stage($0.stageId) } ?? item.breakLocation ?? (item.itemType == "break" ? "" : "Planning input") }
-    func attendance(_ item: ScheduleItem) -> String { item.userId.map { person($0) } ?? "Whole group" }
+    /// Who is at an agenda entry, in membership order.
+    func attendees(_ item: ScheduleItem) -> [String] {
+        item.attendeeIds ?? item.userId.map { [$0] } ?? members.map(\.userId)
+    }
+    /// "Sam" → "S", "Jordan Lee" → "JL".
+    func initials(_ id: String) -> String {
+        let words = person(id).split(separator: " ").filter { $0.first?.isLetter == true }
+        let letters = words.count > 1 ? [words.first!, words.last!].compactMap(\.first) : words.first.map { [$0.first!] } ?? []
+        return letters.isEmpty ? "?" : String(letters).uppercased()
+    }
     func details(_ option: ScheduleOption) -> OptionDetails { (try? APIClient.decoder().decode(OptionDetails.self, from: Data(option.detailsJson.utf8))) ?? OptionDetails(explanation: "Review the server-provided details below.") }
 
     func start() async {
@@ -313,7 +325,13 @@ final class AppStore {
             groupPath + "/personal-schedule", method: "PATCH",
             PersonalScheduleRequest(items: owned, scheduleId: active.id, copiedItemIds: copies)
         ))
-        scope = .mine; notice = "Saved to your plan. Group schedule unchanged."
+        scope = .mine; notice = "Saved to your plan."
+        // The group view reflects everyone's plans, so refresh it; a failure here keeps the save.
+        let groupID = selectedGroupID
+        if let detail: Schedule = try? await repository.execute(APIRequest(groupPath + "/schedules/" + active.id)),
+           selectedGroupID == groupID, let index = schedules.firstIndex(where: { $0.id == detail.id }) {
+            schedules[index] = detail
+        }
     }
     func saveGroup(_ items: [ScheduleItem], scheduleID: String, expectedRevision: Int,
                    allowWalkingConflicts: Bool, walkingMinutes: Int = 15) async throws {

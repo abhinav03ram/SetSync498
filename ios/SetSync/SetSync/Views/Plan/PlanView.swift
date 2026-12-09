@@ -21,8 +21,10 @@ struct PlanView: View {
     }
 
     private var agenda: [ScheduleAgendaDay] {
-        ScheduleAgendaDay.build(items: store.visibleItems, meetups: store.meetups, groupID: store.selectedGroupID)
+        ScheduleAgendaDay.build(items: store.visibleItems, meetups: store.meetups, groupID: store.selectedGroupID,
+                                splits: store.scope == .group)
     }
+    @State private var timelinePerformance: Performance?
     private var preferencesStaleForOptions: Bool {
         guard store.optionsGeneratedForGroupID == store.selectedGroupID else { return false }
         let generatedFingerprint = store.optionsGeneratedForMyPreferencesFingerprint ?? ""
@@ -86,6 +88,8 @@ struct PlanView: View {
                     ForEach(day.items) { entry in
                         switch entry {
                         case .schedule(let item): scheduleRow(item)
+                        case .split(let items):
+                            Card { GroupTimelineView(items: items) { selectTimelineItem($0) } }
                         case .meetup(let meetup):
                             NavigationLink { MeetupDetailView(meetupID: meetup.id) } label: {
                                 Card { AgendaMeetupRow(meetup: meetup) }
@@ -121,6 +125,9 @@ struct PlanView: View {
                 case .event(let mode, let item): PersonalPlanEditor(mode: mode, selectedItem: item)
                 }
             }
+            .navigationDestination(isPresented: Binding(get: { timelinePerformance != nil }, set: { if !$0 { timelinePerformance = nil } })) {
+                if let timelinePerformance { PerformanceDetailView(performance: timelinePerformance) }
+            }
             .sheet(isPresented: $meetup) { MeetupForm() }
             .sheet(item: $selectedProposal) { MeetupProposalView(proposalID: $0.id) }
             .sheet(isPresented: Binding(get: { history != nil }, set: { if !$0 { history = nil } })) {
@@ -140,17 +147,36 @@ struct PlanView: View {
         Button { compare() } label: { Label("Compare", systemImage: "rectangle.split.2x1") }.disabled(store.options.isEmpty && !store.writable)
         Button { Task { await store.perform { try await store.saveOffline() } } } label: { Label("Save offline", systemImage: "arrow.down.circle") }.disabled(store.offline || store.busy)
     }
+    /// The row the editor should open, or nil when the entry can't be edited from this scope.
+    /// In the group view, entries that exist only in someone's personal plan are read-only, and
+    /// shared ones open with the organizer's own row rather than the merged attendance times.
+    private func editableItem(_ item: ScheduleItem) -> ScheduleItem? {
+        guard canEditAgenda else { return nil }
+        guard store.scope == .group else { return item }
+        guard item.isInherited != false else { return nil }
+        return store.groupItems.first { $0.id == item.id } ?? item
+    }
+
+    private func selectTimelineItem(_ item: ScheduleItem) {
+        if let editable = editableItem(item) {
+            if store.writable { editEntry = .event(editingMode, editable) }
+        } else if let performance = store.performance(item) {
+            timelinePerformance = performance
+        }
+    }
+
     @ViewBuilder private func scheduleRow(_ item: ScheduleItem) -> some View {
-        if canEditAgenda {
-            Button { editEntry = .event(editingMode, item) } label: {
-                Card { AgendaRow(item: item) }
+        let showsAttendees = store.scope == .group
+        if let editable = editableItem(item) {
+            Button { editEntry = .event(editingMode, editable) } label: {
+                Card { AgendaRow(item: item, showsAttendees: showsAttendees) }
             }.buttonStyle(.plain).accessibilityLabel("Edit " + store.title(item)).disabled(!store.writable)
         } else if let performance = store.performance(item) {
             NavigationLink { PerformanceDetailView(performance: performance) } label: {
-                Card { AgendaRow(item: item) }
+                Card { AgendaRow(item: item, showsAttendees: showsAttendees) }
             }.buttonStyle(.plain)
         } else {
-            Card { AgendaRow(item: item) }
+            Card { AgendaRow(item: item, showsAttendees: showsAttendees) }
         }
         if item.itemType == "break", let marker = item.marker, let festivalID = store.festival?.id {
             NavigationLink {

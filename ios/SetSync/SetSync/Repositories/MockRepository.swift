@@ -48,6 +48,58 @@ actor MockRepository: SetSyncRepository {
             if scenario == .overlap { items.append(DemoFixture.item(210, DemoFixture.scheduleID, performance: nil, start: "18:00", end: "18:30")) }
             tables["personal-" + DemoFixture.scheduleID] = items
         }
+        if scenario == .split {
+            let sid = DemoFixture.scheduleID
+            // Harbor (20:00) stays on the shared agenda, but nobody's plan keeps it.
+            tables["schedules"]![0]["items"] = DemoFixture.planItems(schedule: sid) + [DemoFixture.item(73, sid, performance: DemoFixture.id(46), start: "20:00", end: "20:40")]
+            for (member, items) in DemoFixture.splitPlans(schedule: sid) {
+                tables[member == DemoFixture.userID ? "personal-" + sid : "personal-\(sid)-\(member)"] = items
+            }
+        }
+    }
+
+    /// Mirrors the server's `group_attendance`: one entry per set or break someone still attends.
+    private func attendance(for schedule: [String: Any], group: String) -> [[String: Any]] {
+        guard let scheduleID = schedule["id"] as? String else { return [] }
+        let attendable = { (item: [String: Any]) in ["performance", "break"].contains(item["item_type"] as? String ?? "") }
+        let shared = (schedule["items"] as? [[String: Any]] ?? []).filter(attendable)
+        func key(_ item: [String: Any]) -> String {
+            if item["item_type"] as? String == "performance" { return "p:" + (item["performance_id"] as? String ?? "") }
+            let time = { (field: String) in FestivalClock.date(item[field] as? String ?? "")?.timeIntervalSince1970 ?? 0 }
+            return "b:\(item["break_name"] as? String ?? "")|\(item["break_location"] as? String ?? "")|\(time("start_time"))|\(time("end_time"))"
+        }
+        var entries: [(key: String, row: [String: Any], attendees: [String])] = []
+        let members = tables["members", default: []].filter { $0["group_id"] as? String == group }.compactMap { $0["user_id"] as? String }
+        for member in members {
+            let table = member == DemoFixture.userID ? "personal-" + scheduleID : "personal-\(scheduleID)-\(member)"
+            for item in (tables[table] ?? inheritedAgenda(shared, for: member)).filter(attendable) {
+                let k = key(item)
+                if let index = entries.firstIndex(where: { $0.key == k }) {
+                    var row = entries[index].row
+                    if FestivalClock.before(item["start_time"] as? String ?? "", row["start_time"] as? String ?? "") { row["start_time"] = item["start_time"] }
+                    if FestivalClock.before(row["end_time"] as? String ?? "", item["end_time"] as? String ?? "") { row["end_time"] = item["end_time"] }
+                    entries[index].row = row
+                    if !entries[index].attendees.contains(member) { entries[index].attendees.append(member) }
+                } else {
+                    let base = shared.first { key($0) == k }
+                    var row = base ?? item
+                    row["start_time"] = item["start_time"]; row["end_time"] = item["end_time"]
+                    row["user_id"] = NSNull(); row["is_inherited"] = base != nil
+                    entries.append((k, row, [member]))
+                }
+            }
+        }
+        return entries.map { entry in
+            var row = entry.row
+            row["attendee_ids"] = entry.attendees
+            return row
+        }.sorted { FestivalClock.before($0["start_time"] as? String ?? "", $1["start_time"] as? String ?? "") }
+    }
+
+    private func withAttendance(_ schedule: [String: Any], group: String) -> [String: Any] {
+        var schedule = schedule
+        schedule["attendance"] = attendance(for: schedule, group: group)
+        return schedule
     }
     func execute<T: Decodable & Sendable>(_ request: APIRequest) async throws -> T {
         let result = try route(request)
@@ -441,7 +493,7 @@ actor MockRepository: SetSyncRepository {
                     return row
                 }
                 let changes = revisionChanges(from: editable, to: items, copies: [:])
-                guard !changes.isEmpty else { return schedule }
+                guard !changes.isEmpty else { return withAttendance(schedule, group: group) }
                 try validateGroupAgenda(previous: editable, proposed: items, groupID: group,
                     walkingMinutes: max(10, body["walking_minutes"] as? Int ?? 10),
                     allowWalkingConflicts: body["allow_walking_conflicts"] as? Bool == true)
@@ -450,7 +502,7 @@ actor MockRepository: SetSyncRepository {
                 tables["schedules"]![index] = schedule
                 tables[historyKey, default: []].insert(["id": id, "schedule_id": scheduleID, "user_id": DemoFixture.userID,
                                                         "saved_at": now, "changes": changes], at: 0)
-                return schedule
+                return withAttendance(schedule, group: group)
             }
             if parts.count == 4 {
                 if r.method == "PATCH" {
@@ -463,7 +515,8 @@ actor MockRepository: SetSyncRepository {
                     }
                     tables["schedules"]![i].merge(body) { _, new in new }
                 }
-                return try one("schedules", "id", parts[3])
+                let schedule = try one("schedules", "id", parts[3])
+                return r.method == "GET" ? withAttendance(schedule, group: group) : schedule
             }
             if r.method == "POST" {
                 var row = body; row["id"] = id; row["group_id"] = group; row["created_by"] = DemoFixture.userID; row["created_at"] = now; row["is_active"] = false; row["items"] = []
@@ -668,6 +721,26 @@ enum DemoFixture {
     static func item(_ n: Int, _ schedule: String, performance: String?, start: String, end: String) -> [String: Any] {
         ["id": id(n), "schedule_id": schedule, "performance_id": performance as Any? ?? NSNull(), "user_id": NSNull(), "item_type": performance == nil ? "break" : "performance", "start_time": timestamp(start), "end_time": timestamp(end)]
     }
+    /// Each member's saved plan for the "Group split up" scenario. Together they show a set
+    /// everyone dropped (Harbor), sets only some attend, and a four-way split around 19:00.
+    static func splitPlans(schedule: String) -> [String: [[String: Any]]] {
+        func own(_ n: Int, _ member: String, _ performance: String?, _ start: String, _ end: String, name: String? = nil) -> [String: Any] {
+            var row = item(n, schedule, performance: performance, start: start, end: end)
+            row["user_id"] = member
+            if let name { row["break_name"] = name }
+            return row
+        }
+        let alex = id(1), sam = id(2), jordan = id(3), daniel = id(4)
+        return [
+            alex: [own(220, alex, id(40), "17:00", "17:45"), own(221, alex, nil, "18:00", "18:30"),
+                   own(222, alex, id(43), "18:45", "19:15"), own(223, alex, id(47), "20:45", "21:30")],
+            sam: [own(230, sam, id(40), "17:00", "17:45"), own(231, sam, nil, "18:00", "18:30"),
+                  own(232, sam, id(44), "19:00", "19:45"), own(233, sam, id(47), "20:45", "21:30")],
+            jordan: [own(240, jordan, id(41), "17:00", "17:45"), own(241, jordan, nil, "18:00", "18:30"),
+                     own(242, jordan, id(45), "19:00", "19:45")],
+            daniel: [own(250, daniel, nil, "18:00", "18:30"), own(251, daniel, nil, "19:00", "19:40", name: "Tacos")],
+        ]
+    }
     static func options(group: String) throws -> [[String: Any]] {
         try [0,1].map { index in
             var items = planItems(schedule: scheduleID)
@@ -699,6 +772,6 @@ enum DemoFixture {
 }
 
 enum DemoScenario: String, CaseIterable, Identifiable, Sendable {
-    case baseline = "Shared plan", noPlan = "No plan yet", noGroup = "No groups yet", walking = "Walking problem", overlap = "Overlapping sets"
+    case baseline = "Shared plan", noPlan = "No plan yet", noGroup = "No groups yet", walking = "Walking problem", overlap = "Overlapping sets", split = "Group split up"
     var id: String { rawValue }
 }

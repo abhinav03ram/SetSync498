@@ -124,9 +124,55 @@ struct PriorityPicker: View {
         }.buttonStyle(.plain).accessibilityAddTraits(selected == p ? .isSelected : [])
     }
 }
+/// A member's initials in a colored circle. Tap (or hover with a pointer) to see their name.
+struct AttendeeAvatar: View {
+    @Environment(AppStore.self) private var store
+    let userID: String
+    var size: CGFloat = 26
+    @State private var showingName = false
+    private static let palette: [Color] = [.blue, .orange, .purple, .pink, .teal, .indigo, .brown, .mint]
+    private var color: Color { Self.palette[userID.unicodeScalars.reduce(0) { $0 &+ Int($1.value) } % Self.palette.count] }
+    var body: some View {
+        Text(store.initials(userID))
+            .font(.system(size: size * 0.4, weight: .semibold)).minimumScaleFactor(0.6)
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(color, in: Circle())
+            .overlay(Circle().strokeBorder(Color(uiColor: .secondarySystemGroupedBackground), lineWidth: 1.5))
+            .contentShape(Circle())
+            // High priority so tapping an avatar inside a tappable card shows the name instead.
+            .highPriorityGesture(TapGesture().onEnded { showingName = true })
+            .help(store.person(userID))
+            .popover(isPresented: $showingName) {
+                Text(store.person(userID)).font(.subheadline.weight(.medium)).padding(.horizontal, 12).padding(.vertical, 8)
+                    .presentationCompactAdaptation(.popover)
+            }
+            .accessibilityElement().accessibilityLabel(store.person(userID))
+    }
+}
+
+/// Overlapping avatars for everyone at an entry; past `limit` the rest collapse to "+n".
+struct AttendeeAvatars: View {
+    let userIDs: [String]
+    var size: CGFloat = 26
+    var limit = 5
+    var body: some View {
+        HStack(spacing: -size * 0.25) {
+            ForEach(userIDs.prefix(limit), id: \.self) { AttendeeAvatar(userID: $0, size: size) }
+            if userIDs.count > limit {
+                Text("+\(userIDs.count - limit)").font(.system(size: size * 0.38, weight: .semibold))
+                    .frame(width: size, height: size).background(.quaternary, in: Circle())
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
 struct AgendaRow: View {
     @Environment(AppStore.self) private var store
     let item: ScheduleItem
+    /// Off in a personal plan, where every entry is the viewer's own.
+    var showsAttendees = true
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             VStack(alignment: .trailing, spacing: 4) { Text(FestivalClock.time(item.startTime)).font(.caption.weight(.semibold)); Text(FestivalClock.time(item.endTime)).font(.caption).foregroundStyle(.secondary) }.frame(width: 73, alignment: .trailing)
@@ -134,7 +180,7 @@ struct AgendaRow: View {
             VStack(alignment: .leading, spacing: 5) {
                 Label(store.title(item), systemImage: item.itemType == "break" ? "cup.and.saucer" : "music.note").font(.headline)
                 if let subtitle = store.subtitle(item).nonempty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
-                Text(store.attendance(item)).font(.caption).foregroundStyle(.secondary)
+                if showsAttendees { AttendeeAvatars(userIDs: store.attendees(item), size: 24) }
                 if let performance = store.performance(item),
                    let note = item.attendanceNote(for: performance) {
                     Text("Partial attendance · " + note).font(.caption).foregroundStyle(.secondary)

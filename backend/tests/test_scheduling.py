@@ -95,7 +95,7 @@ def test_create_list_get_schedule(as_user, db_path):
     assert schedule["name"] == "Saturday" and schedule["created_by"] == SAM and schedule["is_active"] is False
     assert schedule["group_id"] == GROUP
     assert client.get(f"{BASE}/schedules").json() == [schedule]
-    assert client.get(f"{BASE}/schedules/{schedule['id']}").json() == {**schedule, "items": []}
+    assert client.get(f"{BASE}/schedules/{schedule['id']}").json() == {**schedule, "items": [], "attendance": []}
     assert rows(db_path, "SELECT name FROM schedules WHERE id=?", (schedule["id"],)) == [{"name": "Saturday"}]
     assert client.post(f"{BASE}/schedules", json={"name": "   "}).status_code == 422
 
@@ -607,7 +607,9 @@ def test_group_changes_leave_personal_snapshots_and_meetups_intact(as_user):
     distant = item(schedule["id"], LUMEN_SET, start="15:10", end="15:15", item_id=performance["id"])
     rejected = patch_agenda(admin, path, saved["revision"], [distant, dinner], allow_walking_conflicts=True)
     assert rejected.status_code == 422 and "overlap the original event" in rejected.json()["message"]
-    assert admin.get(path).json() == saved
+    # Rejected edits leave the agenda alone; attendance moved with the personal saves above.
+    current = admin.get(path).json()
+    assert {**current, "attendance": None} == {**saved, "attendance": None}
 
     replacement = item(schedule["id"], NOVA_SET, start="14:10", end="14:15", item_id=performance["id"])
     changed_break = {**dinner, "break_name": "Refill", "break_location": "Gate"}
@@ -777,3 +779,77 @@ def test_group_can_preserve_simultaneous_performances_in_generated_splits(as_use
     assert saved.status_code == 200, saved.text
     additions = [row for row in saved.json()["items"] if row["item_type"] == "break"]
     assert len(additions) == 1 and additions[0]["user_id"] is None
+
+
+# ---------------------------------------------------------------- group attendance
+
+def group_view(client, schedule_id):
+    response = client.get(f"{BASE}/schedules/{schedule_id}")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def save_personal(as_user, member, items):
+    response = as_user(member).patch(f"{BASE}/personal-schedule", json={"items": items})
+    assert response.status_code == 200, response.text
+
+
+def test_attendance_hides_sets_nobody_attends_and_lists_only_attendees(as_user):
+    schedule, _ = applied(as_user, "max_together")
+    sid = schedule["id"]
+    shared = group_view(as_user(ALEX), sid)["items"]
+    nova = next(row for row in shared if row["performance_id"] == NOVA_SET)
+
+    # Before anyone edits, everyone inherits the shared Nova set.
+    before = next(row for row in group_view(as_user(SAM), sid)["attendance"] if row["performance_id"] == NOVA_SET)
+    assert before["attendee_ids"] == [ALEX, SAM, JORDAN, DANIEL] and before["is_inherited"] is True
+
+    for member in (ALEX, SAM):
+        save_personal(as_user, member, [item(sid, NOVA_SET)])
+    for member in (JORDAN, DANIEL):
+        save_personal(as_user, member, [])
+
+    view = group_view(as_user(JORDAN), sid)
+    assert [row["performance_id"] for row in view["attendance"]] == [NOVA_SET]
+    entry = view["attendance"][0]
+    assert entry["attendee_ids"] == [ALEX, SAM]
+    assert entry["id"] == nova["id"] and entry["is_inherited"] is True and entry["user_id"] is None
+    # The editable shared agenda itself is untouched.
+    assert view["items"] == shared
+
+    for member in (ALEX, SAM):
+        save_personal(as_user, member, [])
+    view = group_view(as_user(ALEX), sid)
+    assert view["attendance"] == [] and view["items"] == shared
+
+
+def test_attendance_reports_a_four_way_split_with_one_attendee_each(as_user):
+    schedule, _ = applied(as_user, "max_together")
+    sid = schedule["id"]
+    food = {**item(sid, item_type="break", start="14:00", end="14:45"), "break_name": "Food"}
+    merch = {**item(sid, item_type="break", start="14:15", end="15:00"), "break_name": "Merch"}
+    save_personal(as_user, ALEX, [item(sid, NOVA_SET)])
+    save_personal(as_user, SAM, [item(sid, ECHO_SET)])
+    save_personal(as_user, JORDAN, [food])
+    save_personal(as_user, DANIEL, [merch])
+
+    attendance = group_view(as_user(ALEX), sid)["attendance"]
+    by_attendee = {tuple(row["attendee_ids"]): row for row in attendance}
+    assert set(by_attendee) == {(ALEX,), (SAM,), (JORDAN,), (DANIEL,)}
+    assert by_attendee[(ALEX,)]["performance_id"] == NOVA_SET
+    assert by_attendee[(SAM,)]["performance_id"] == ECHO_SET
+    assert by_attendee[(JORDAN,)]["break_name"] == "Food" and by_attendee[(JORDAN,)]["is_inherited"] is False
+    assert by_attendee[(DANIEL,)]["break_name"] == "Merch"
+
+
+def test_attendance_merges_partial_windows_of_the_same_set(as_user):
+    schedule, _ = applied(as_user, "max_together")
+    sid = schedule["id"]
+    save_personal(as_user, ALEX, [item(sid, NOVA_SET, start="14:00", end="14:30")])
+    save_personal(as_user, SAM, [item(sid, NOVA_SET, start="14:20", end="15:00")])
+    for member in (JORDAN, DANIEL):
+        save_personal(as_user, member, [])
+
+    [entry] = group_view(as_user(ALEX), sid)["attendance"]
+    assert entry["attendee_ids"] == [ALEX, SAM]
+    assert (entry["start_time"], entry["end_time"]) == ("2026-11-12T14:00:00Z", "2026-11-12T15:00:00Z")

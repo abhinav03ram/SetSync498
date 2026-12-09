@@ -91,6 +91,8 @@ struct Schedule: Codable, Identifiable, Sendable {
     let isActive: Bool
     var items: [ScheduleItem]? = nil
     var revision: Int? = nil
+    /// Read-only: the shared agenda as members' personal plans leave it, with `attendeeIds`.
+    var attendance: [ScheduleItem]? = nil
 }
 
 struct ScheduleOption: Codable, Identifiable, Sendable {
@@ -114,6 +116,7 @@ struct ScheduleItem: Codable, Equatable, Identifiable, Sendable {
     var breakLocation: String? = nil
     var marker: MapMarker? = nil
     var isInherited: Bool? = nil
+    var attendeeIds: [String]? = nil
 }
 
 struct SchedulingConstraint: Codable, Identifiable, Sendable {
