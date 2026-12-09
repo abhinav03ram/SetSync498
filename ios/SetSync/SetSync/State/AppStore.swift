@@ -84,6 +84,7 @@ final class AppStore {
     func artist(_ id: String) -> String { artistNames[id] ?? performances.first(where: { $0.artistId == id })?.artistName ?? "Artist · \(id.shortID)" }
     func stage(_ id: String) -> String { stageNames[id] ?? stages.first(where: { $0.id == id })?.name ?? performances.first(where: { $0.stageId == id })?.stageName ?? "Stage · \(id.shortID)" }
     func person(_ id: String) -> String { id == user?.id ? (user?.name ?? "You") : userNames[id] ?? members.first(where: { $0.userId == id })?.name ?? "Member · \(id.shortID)" }
+    func attendeeName(_ id: String) -> String { id == user?.id ? person(id) + " (Me)" : person(id) }
     func priority(_ id: String) -> Priority? { myPreferences.first(where: { $0.artistId == id }).flatMap { Priority(rawValue: $0.priority) } }
     func performance(_ item: ScheduleItem) -> Performance? { performances.first { $0.id == item.performanceId } }
     func title(_ item: ScheduleItem) -> String { performance(item).map { artist($0.artistId) } ?? item.breakName ?? item.itemType.capitalized }

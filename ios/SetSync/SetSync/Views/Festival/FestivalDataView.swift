@@ -135,6 +135,9 @@ struct PerformanceDetailView: View {
     @Environment(\.dismiss) private var dismiss
     let performance: Performance
     var management = false
+    var calendarItem: ScheduleItem?
+    var editableSharedItem: ScheduleItem?
+    @State private var editShared = false
     @State private var editing = false
     @State private var editPlan = false
     @State private var deleting = false
@@ -143,12 +146,22 @@ struct PerformanceDetailView: View {
             Text(store.artist(performance.artistId)).font(.largeTitle.bold())
             Text("\(store.stage(performance.stageId))\n\(FestivalClock.day(performance.startTime)) · \(FestivalClock.range(performance.startTime, performance.endTime))").font(.title3).foregroundStyle(.secondary)
             if performance.isGroupAdded { Label("Added by your group · only your group sees this set", systemImage: "person.3").font(.footnote).foregroundStyle(.secondary) }
-            Card {
-                Eyebrow("Who is going")
-                Text(store.groupItems.contains { $0.performanceId == performance.id } ? "Included in the group plan" : "Not in the group plan")
-                Divider()
-                Text(store.personalItems.contains { $0.performanceId == performance.id } ? "My plan · attending" : "My plan · not attending")
-                Text("Whole-set attendance. Published times remain unchanged when you edit your own plan.").font(.caption).foregroundStyle(.secondary)
+            if let calendarItem {
+                Text(FestivalClock.range(calendarItem.startTime, calendarItem.endTime))
+                    .font(.subheadline.weight(.medium))
+                GroupCalendarAttendance(item: calendarItem)
+                if let editableSharedItem {
+                    Button("Edit shared event") { editShared = true }.disabled(!store.writable)
+                        .sheet(isPresented: $editShared) { PersonalPlanEditor(mode: .group, selectedItem: editableSharedItem) }
+                }
+            } else {
+                Card {
+                    Eyebrow("Who is going")
+                    Text(store.groupItems.contains { $0.performanceId == performance.id } ? "Included in the group plan" : "Not in the group plan")
+                    Divider()
+                    Text(store.personalItems.contains { $0.performanceId == performance.id } ? "My plan · attending" : "My plan · not attending")
+                    Text("Whole-set attendance. Published times remain unchanged when you edit your own plan.").font(.caption).foregroundStyle(.secondary)
+                }
             }
             if store.offline { StatusBanner(title: "Saved festival information", message: "Reconnect to edit attendance. This copy may not include recent changes.", symbol: "wifi.slash") }
             PrimaryButton(title: "Edit my attendance", enabled: store.writable && store.activeSchedule != nil) { editPlan = true }

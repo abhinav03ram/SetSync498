@@ -10,6 +10,9 @@ struct PlanView: View {
     @State private var planName = "My festival plan"
     @State private var fixing = false
     @State private var history: PlanScope?
+    @State private var calendarDayIDs: [PlanScope: String] = [:]
+    @State private var calendarBreak: ScheduleItem?
+    @State private var calendarPerformance: ScheduleItem?
     @AppStorage("walkingMinutes") private var walkingMinutes = 15
     private var issues: [TimingIssue] { AppStore.issues(items: store.personalItems, performances: store.performances, walkMinutes: walkingMinutes) }
     private var editingMode: ScheduleEditingMode {
@@ -21,10 +24,11 @@ struct PlanView: View {
     }
 
     private var agenda: [ScheduleAgendaDay] {
-        ScheduleAgendaDay.build(items: store.visibleItems, meetups: store.meetups, groupID: store.selectedGroupID,
-                                splits: store.scope == .group)
+        let meetups = store.scope == .group ? store.meetups : store.meetups.filter {
+            (store.meetupReplies[$0.id] ?? $0.myResponse) == "yes"
+        }
+        return ScheduleAgendaDay.build(items: store.visibleItems, meetups: meetups, groupID: store.selectedGroupID)
     }
-    @State private var timelinePerformance: Performance?
     private var preferencesStaleForOptions: Bool {
         guard store.optionsGeneratedForGroupID == store.selectedGroupID else { return false }
         let generatedFingerprint = store.optionsGeneratedForMyPreferencesFingerprint ?? ""
@@ -82,19 +86,24 @@ struct PlanView: View {
                     Button { meetup = true } label: { Image(systemName: "plus.circle") }
                         .accessibilityLabel("Create meetup").disabled(!store.writable)
                 }
-                if agenda.isEmpty { Card { Text("No agenda items yet").foregroundStyle(.secondary) } }
-                ForEach(agenda) { day in
-                    Eyebrow(day.title)
-                    ForEach(day.items) { entry in
-                        switch entry {
-                        case .schedule(let item): scheduleRow(item)
-                        case .split(let items):
-                            Card { GroupTimelineView(items: items) { selectTimelineItem($0) } }
-                        case .meetup(let meetup):
-                            NavigationLink { MeetupDetailView(meetupID: meetup.id) } label: {
-                                Card { AgendaMeetupRow(meetup: meetup) }
-                            }.buttonStyle(.plain)
-                        }
+                let days = agenda
+                if days.isEmpty {
+                    emptyAgenda
+                } else {
+                    let scope = store.scope
+                    let day = days.first { $0.id == calendarDayIDs[scope] } ?? days[0]
+                    if days.count > 1 {
+                        Picker("Festival day", selection: Binding(get: { day.id }, set: { calendarDayIDs[scope] = $0 })) {
+                            ForEach(days) { Text($0.title).tag($0.id) }
+                        }.pickerStyle(.menu)
+                    } else {
+                        Eyebrow(day.title)
+                    }
+                    if let layout = GroupCalendarLayout(entries: day.items, zone: FestivalClock.zone) {
+                        GroupTimelineView(layout: layout, showsAttendees: scope == .group, onSelect: selectCalendarItem)
+                            .id(CalendarSelection(scope: scope, dayID: day.id))
+                    } else {
+                        emptyAgenda
                     }
                 }
             }
@@ -125,9 +134,18 @@ struct PlanView: View {
                 case .event(let mode, let item): PersonalPlanEditor(mode: mode, selectedItem: item)
                 }
             }
-            .navigationDestination(isPresented: Binding(get: { timelinePerformance != nil }, set: { if !$0 { timelinePerformance = nil } })) {
-                if let timelinePerformance { PerformanceDetailView(performance: timelinePerformance) }
+            .sheet(item: $calendarBreak) { item in
+                CalendarEventDetail(item: item, editable: editableItem(item), mode: editingMode)
             }
+            .navigationDestination(isPresented: Binding(get: { calendarPerformance != nil },
+                                                         set: { if !$0 { calendarPerformance = nil } })) {
+                if let item = calendarPerformance, let performance = store.performance(item) {
+                    PerformanceDetailView(performance: performance,
+                                          calendarItem: store.scope == .group ? item : nil,
+                                          editableSharedItem: store.scope == .group ? editableItem(item) : nil)
+                }
+            }
+            .onChange(of: store.selectedGroupID) { calendarDayIDs.removeAll() }
             .sheet(isPresented: $meetup) { MeetupForm() }
             .sheet(item: $selectedProposal) { MeetupProposalView(proposalID: $0.id) }
             .sheet(isPresented: Binding(get: { history != nil }, set: { if !$0 { history = nil } })) {
@@ -154,36 +172,20 @@ struct PlanView: View {
         guard canEditAgenda else { return nil }
         guard store.scope == .group else { return item }
         guard item.isInherited != false else { return nil }
-        return store.groupItems.first { $0.id == item.id } ?? item
+        return store.groupItems.first { $0.id == item.id }
     }
 
-    private func selectTimelineItem(_ item: ScheduleItem) {
-        if let editable = editableItem(item) {
-            if store.writable { editEntry = .event(editingMode, editable) }
-        } else if let performance = store.performance(item) {
-            timelinePerformance = performance
-        }
+    private var emptyAgenda: some View {
+        Card { Text("No agenda items yet").foregroundStyle(.secondary) }
     }
 
-    @ViewBuilder private func scheduleRow(_ item: ScheduleItem) -> some View {
-        let showsAttendees = store.scope == .group
-        if let editable = editableItem(item) {
-            Button { editEntry = .event(editingMode, editable) } label: {
-                Card { AgendaRow(item: item, showsAttendees: showsAttendees) }
-            }.buttonStyle(.plain).accessibilityLabel("Edit " + store.title(item)).disabled(!store.writable)
-        } else if let performance = store.performance(item) {
-            NavigationLink { PerformanceDetailView(performance: performance) } label: {
-                Card { AgendaRow(item: item, showsAttendees: showsAttendees) }
-            }.buttonStyle(.plain)
+    private func selectCalendarItem(_ item: ScheduleItem) {
+        if store.scope == .mine, item.itemType == "performance", let editable = editableItem(item) {
+            if store.writable { editEntry = .event(.personal, editable) }
+        } else if store.performance(item) != nil {
+            calendarPerformance = item
         } else {
-            Card { AgendaRow(item: item, showsAttendees: showsAttendees) }
-        }
-        if item.itemType == "break", let marker = item.marker, let festivalID = store.festival?.id {
-            NavigationLink {
-                BreakMapLocationView(festivalID: festivalID, marker: marker, title: store.title(item), location: item.breakLocation)
-            } label: {
-                Label("View break on map", systemImage: "mappin")
-            }.font(.caption)
+            calendarBreak = item
         }
     }
 
@@ -284,38 +286,7 @@ struct PlanHistoryView: View {
     }
 }
 
-struct AgendaMeetupRow: View {
-    @Environment(AppStore.self) private var store
-    let meetup: Meetup
-
-    private var reply: String {
-        switch store.meetupReplies[meetup.id] {
-        case "yes": "Going"
-        case "no": "Declined"
-        case "maybe": "Maybe"
-        default: "Awaiting your reply"
-        }
-    }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            Text(FestivalClock.time(meetup.meetupTime)).font(.caption.weight(.semibold))
-                .frame(width: 73, alignment: .trailing)
-            VStack(alignment: .leading, spacing: 5) {
-                Label(meetup.title ?? meetup.location, systemImage: "person.2").font(.headline)
-                if meetup.title != nil { Text(meetup.location).font(.subheadline).foregroundStyle(.secondary) }
-                Text(reply).font(.caption).foregroundStyle(.secondary)
-                if store.scope == .group, let count = meetup.acceptedCount {
-                    Text("\(count) attending").font(.caption).foregroundStyle(.secondary)
-                }
-                if meetup.marker != nil {
-                    Label("Map marker", systemImage: "mappin").font(.caption).foregroundStyle(.secondary)
-                }
-                if store.meetupProposals.contains(where: { $0.meetupId == meetup.id && $0.status == "pending" && $0.isCurrent }) {
-                    Label("Change proposed", systemImage: "envelope.badge").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength: 0)
-        }.padding(.vertical, 5)
-    }
+private struct CalendarSelection: Hashable {
+    let scope: PlanScope
+    let dayID: String
 }

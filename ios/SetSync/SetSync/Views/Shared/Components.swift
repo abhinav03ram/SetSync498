@@ -142,12 +142,12 @@ struct AttendeeAvatar: View {
             .contentShape(Circle())
             // High priority so tapping an avatar inside a tappable card shows the name instead.
             .highPriorityGesture(TapGesture().onEnded { showingName = true })
-            .help(store.person(userID))
+            .help(store.attendeeName(userID))
             .popover(isPresented: $showingName) {
-                Text(store.person(userID)).font(.subheadline.weight(.medium)).padding(.horizontal, 12).padding(.vertical, 8)
+                Text(store.attendeeName(userID)).font(.subheadline.weight(.medium)).padding(.horizontal, 12).padding(.vertical, 8)
                     .presentationCompactAdaptation(.popover)
             }
-            .accessibilityElement().accessibilityLabel(store.person(userID))
+            .accessibilityElement().accessibilityLabel(store.attendeeName(userID))
     }
 }
 
