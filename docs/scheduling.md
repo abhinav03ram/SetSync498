@@ -43,7 +43,7 @@ Breaks may contain a marker with `map_id`, `x` and `y`. A new or moved marker us
 
 Scores per member per set: `must_see=+3`, `interested=+1`, unrated `0`, `skip=-2`, scaled by the share of the set actually seen.
 
-Strategies (duplicates removed, so 0–3 options; returned ranked by score, highest first, and equal scores put fewer stage changes first). When every strategy gives the same schedule, the engine plans again without one of that schedule's sets and adds the best result as an `alternative` option, as long as it is feasible and loses no required artist:
+Strategies (duplicates removed, so 0–3 options; returned ranked by score, highest first, and equal scores put fewer stage changes first). A strategy whose schedule loses an artist named by a `required_artist` constraint is left out when another strategy keeps it. When one schedule is left, the engine plans again without one of that schedule's sets and adds the best result as an `alternative` option, as long as it is feasible and loses no required artist:
 
 | option_type | Idea |
 |---|---|

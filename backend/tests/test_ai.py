@@ -370,13 +370,16 @@ def test_group_wide_required_artists_are_checked(client, login):
     assert client.post(f"{OPTIONS}/generate").status_code == 422
 
 
-def test_option_that_misses_a_required_artist_is_dropped(client, login):
+def test_option_that_misses_a_required_artist_is_replaced(client, login):
     login(CREATOR)
-    # The third member requires Echo. Staying together would cost them Echo, so only the plan that gives it to them is shown.
+    # The third member requires Echo. Staying together would cost them Echo, so that plan is left out
+    # and the engine adds another schedule that gives them Echo.
     client.post(CONSTRAINTS, json={**constraint("required_artist", {"artist_id": ECHO}), "user_id": uid(3)})
     response = client.post(f"{OPTIONS}/generate")
     assert response.status_code == 200
-    assert [option["option_type"] for option in response.json()["options"]] == ["balanced"]
+    assert [option["option_type"] for option in response.json()["options"]] == ["balanced", "alternative"]
+    for plan in details_of(response):
+        assert ECHO_SET in plan["assignments"][uid(3)]
 
 
 def test_coordinator_cannot_cancel_a_required_artist(client, login, llm, clash):
