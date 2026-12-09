@@ -9,6 +9,8 @@ def db_path(tmp_path, monkeypatch):
     path = tmp_path / "test.db"
     monkeypatch.setattr(config, "DATABASE_PATH", path)
     monkeypatch.setattr(config, "TOKEN_SECRET", "test-secret-" * 4)
+    # Tests never call the real LLM: only the fake chat API in test_ai.py sets a key.
+    monkeypatch.delenv("AI_API_KEY", raising=False)
     initialize(path)
     return path
 
