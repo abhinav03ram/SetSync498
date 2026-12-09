@@ -221,7 +221,7 @@ def update_schedule(group_id: UUID, schedule_id: UUID, body: ScheduleUpdateReque
 def generate(group_id: UUID, walking_minutes: int = DEFAULT_WALK_MINUTES, user=Depends(require_member), db=Depends(get_db)):
     load_group(db, group_id)
     options = generate_schedule_options(str(group_id), db=db, walking_minutes=walking_minutes)
-    options = refine(db, group_id, user["id"], [], options, walking_minutes)
+    options = refine(db, group_id, [], options, walking_minutes)
     store_options(db, options)
     return ScheduleGenerationResponse(options=options)
 

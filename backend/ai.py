@@ -61,7 +61,7 @@ def suggest_schedules(group_id: UUID, body: NaturalLanguageRequest, walking_minu
     # The engine adds the typed constraints to the saved ones for this run; the typed ones are not saved.
     # walking_minutes is the app's walking allowance (a query parameter): the walk between two stages.
     options = generate_schedule_options(group_id, typed_constraints, db, walking_minutes)
-    options = refine(db, group_id, user["id"], typed_constraints, options, walking_minutes)
+    options = refine(db, group_id, typed_constraints, options, walking_minutes)
     # Store the options so one can be applied with POST /schedule-options/{option_id}/apply.
     store_options(db, options)
     return ScheduleGenerationResponse(options=options)
@@ -294,7 +294,7 @@ def explain(options):
     return options
 
 
-def refine(db, group_id, user_id, constraints, options, walking_minutes):
+def refine(db, group_id, constraints, options, walking_minutes):
     """What both generate routes do with the engine's options: the coordinator loop, the explainer, then the check of the request."""
     try:
         options = negotiate(db, group_id, constraints, options, walking_minutes)
