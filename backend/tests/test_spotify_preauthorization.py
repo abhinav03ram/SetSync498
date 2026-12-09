@@ -112,7 +112,7 @@ def test_import_collection_is_explicit_persistent_idempotent_and_user_scoped(sig
     assert signed.post('/api/v1/spotify/import', json={'artist_ids': [item['id']]}).status_code == 200
     assert len(signed.get('/api/v1/spotify/imported').json()) == 1
     with transaction(db_path) as db:
-        assert db.execute('SELECT count(*) FROM performances WHERE festival_id=?', (uid(10),)).fetchone()[0] == 7
+        assert db.execute('SELECT count(*) FROM performances').fetchone()[0] == 7
         assert db.execute('SELECT count(*) FROM artist_preferences').fetchone()[0] == 28
     signed.app.dependency_overrides[current_user] = lambda: {'id': uid(2)}
     assert signed.get('/api/v1/spotify/imported').json() == []
@@ -134,10 +134,9 @@ def test_saved_imports_survive_restart_and_authorization_reset(signed, db_path, 
     items = {'5'*22: {'id': '5'*22, 'name': 'First artist'},
              '6'*22: {'id': '6'*22, 'name': 'Second artist'}}
 
-    def provider(path, access_token=None, params=None, **kwargs):
+    def provider(path, *args, **kwargs):
         assert path == '/artists'
-        # festivals._spotify_api_get receives params positionally.
-        ids = (params or kwargs.get('params') or {}).get('ids')
+        ids = (kwargs.get('params') or {}).get('ids')
         assert isinstance(ids, str)
         return {'artists': [items[provider_id] for provider_id in ids.split(',') if provider_id in items]}
 

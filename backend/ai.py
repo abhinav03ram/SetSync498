@@ -14,13 +14,13 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from .models import SchedulingConstraint
 from .schemas import (
-    APIError, ConflictExplanationResponse, ConflictRequest, ConstraintCreateRequest, NaturalLanguageRequest,
+    APIError, ConflictRequest, ConstraintCreateRequest, ExplanationResponse, NaturalLanguageRequest,
     ParsedConstraintResponse, ScheduleGenerationResponse, ScheduleSuggestionRequest,
 )
 from .dependencies import get_db, require_member
 from .scheduling_engine import festival_zone, generate_options_result, load_scheduling_data, normalize_constraint, parse_time
-from .scheduling import is_group_creator, publish_generation, read_generation_inputs, scheduling_input_digest
-from .ai_explain import explain_changes, explain_conflicts
+from .scheduling import publish_generation, read_generation_inputs, scheduling_input_digest
+from .ai_explain import explain_conflicts
 
 router = APIRouter(prefix="/api/v1", tags=["ai"], responses={501: {"model": APIError}})
 
@@ -33,10 +33,8 @@ def parse_request(group_id: UUID, body: NaturalLanguageRequest, user=Depends(req
     constraints = parse_text(db, group_id, user["id"], body.text)
     if not constraints:
         raise HTTPException(422, "No supported request found. Try e.g. 'must see Nova', 'avoid Kestrel', 'leave by 9 pm'.")
-    revised = mark_revisions(db, group_id, constraints)
     types = ", ".join(constraint.type for constraint in constraints)
-    note = f" Saving will replace your earlier {', '.join(revised)}." if revised else ""
-    return ParsedConstraintResponse(constraints=constraints, explanation=f"Understood: {types}.{note} Check each one before saving.")
+    return ParsedConstraintResponse(constraints=constraints, explanation=f"Understood: {types}. Check each one before saving.")
 
 
 @router.post("/groups/{group_id}/constraints", response_model=SchedulingConstraint)
@@ -52,58 +50,10 @@ def create_constraint(group_id: UUID, body: ConstraintCreateRequest, user=Depend
         "SELECT 1 FROM group_members WHERE group_id=? AND user_id=?", (str(group_id), str(body.user_id)),
     ).fetchone() is None:
         raise HTTPException(422, "Constraint member is not in this group")
-    owner = str(body.user_id) if body.user_id is not None else None
-    require_scope(db, group_id, user["id"], owner)
-    db.execute("BEGIN IMMEDIATE")
-    if body.replaces_id is not None:
-        replaced = db.execute("SELECT * FROM scheduling_constraints WHERE id=? AND group_id=?",
-                              (str(body.replaces_id), str(group_id))).fetchone()
-        if replaced is None:
-            raise HTTPException(404, "The input to replace was not found in this group")
-        require_scope(db, group_id, user["id"], replaced["user_id"])
-        if replaced["user_id"] != owner:
-            raise HTTPException(422, "A revision must apply to the same member as the input it replaces")
-        db.execute("DELETE FROM scheduling_constraints WHERE id=?", (replaced["id"],))
-    # Confirming the same input again (for example in a repeated refinement) keeps a single copy.
-    for row in db.execute("SELECT * FROM scheduling_constraints WHERE group_id=? AND type=? AND user_id IS ?",
-                          (str(group_id), body.type, owner)):
-        if json.loads(row["parameters_json"]) == params:
-            return SchedulingConstraint(**dict(row))
     constraint = SchedulingConstraint(id=uuid4(), group_id=group_id, user_id=body.user_id, type=body.type, parameters_json=body.parameters_json)
     row = constraint.model_dump(mode="json")
     db.execute("INSERT INTO scheduling_constraints VALUES (:id, :group_id, :user_id, :type, :parameters_json)", row)
     return constraint
-
-
-def require_scope(db, group_id, user_id, owner):
-    """Members manage their own inputs; only the group creator manages whole-group inputs."""
-    if owner is None and not is_group_creator(db, group_id, user_id):
-        raise HTTPException(403, "Only the group organizer can change inputs for the whole group")
-    if owner is not None and owner != str(user_id):
-        raise HTTPException(403, "You can only change your own planning inputs")
-
-
-# Inputs that a newer confirmed request of the same kind and scope revises rather than adds to.
-def revision_target(constraint, row):
-    if constraint.type != row["type"] or (str(constraint.user_id) if constraint.user_id else None) != row["user_id"]:
-        return False
-    if constraint.type == "break":
-        label = lambda text: (json.loads(text).get("label") or "break").strip().casefold()
-        return label(constraint.parameters_json) == label(row["parameters_json"])
-    return constraint.type in ("time_window", "max_walking_time")
-
-
-def mark_revisions(db, group_id, constraints):
-    """Point each parsed input at the saved input it revises, for the user to confirm."""
-    rows = db.execute("SELECT * FROM scheduling_constraints WHERE group_id=? ORDER BY rowid DESC", (str(group_id),)).fetchall()
-    revised = []
-    for constraint in constraints:
-        match = next((row for row in rows if revision_target(constraint, row)), None)
-        if match is not None:
-            constraint.replaces_id = match["id"]
-            label = json.loads(match["parameters_json"]).get("label")
-            revised.append(f"{label} break" if constraint.type == "break" and label else constraint.type.replace("_", " "))
-    return revised
 
 
 @router.get("/groups/{group_id}/constraints", response_model=list[SchedulingConstraint])
@@ -114,11 +64,7 @@ def list_constraints(group_id: UUID, user=Depends(require_member), db=Depends(ge
 
 @router.delete("/groups/{group_id}/constraints/{constraint_id}", response_model=None)
 def delete_constraint(group_id: UUID, constraint_id: UUID, user=Depends(require_member), db=Depends(get_db)):
-    row = db.execute("SELECT user_id FROM scheduling_constraints WHERE id=? AND group_id=?",
-                     (str(constraint_id), str(group_id))).fetchone()
-    if row is not None:
-        require_scope(db, group_id, user["id"], row["user_id"])
-        db.execute("DELETE FROM scheduling_constraints WHERE id=? AND group_id=?", (str(constraint_id), str(group_id)))
+    db.execute("DELETE FROM scheduling_constraints WHERE id=? AND group_id=?", (str(constraint_id), str(group_id)))
     return None
 
 
@@ -135,7 +81,6 @@ def suggest_schedules(group_id: UUID, body: ScheduleSuggestionRequest, user=Depe
     except (HTTPException, LookupError, TypeError, ValueError):
         # Fallback: if the coordinator fails or its answer cannot be used, the first options go out unchanged.
         pass
-    explain_changes(db, group_id, user["id"], result.options, data)
     return publish_generation(db, group_id, digest, result)
 
 
@@ -151,10 +96,11 @@ def generate_suggestion(data, constraints):
     return result
 
 
-@router.post("/groups/{group_id}/ai/explain-conflict", response_model=ConflictExplanationResponse)
+@router.post("/groups/{group_id}/ai/explain-conflict", response_model=ExplanationResponse)
 def explain_conflict(group_id: UUID, body: ConflictRequest, user=Depends(require_member), db=Depends(get_db)):
-    # Read-only: recommendations carry a proposed plan that the member reviews and saves separately.
-    return explain_conflicts(db, group_id, user["id"], body)
+    performance_ids = [str(performance_id) for performance_id in body.performance_ids]
+    explanation = explain_conflicts(db, group_id, user["id"], performance_ids)
+    return ExplanationResponse(explanation=explanation)
 
 
 # ---------------------------------------------------------------- constraint types
@@ -362,9 +308,7 @@ def negotiate(db, group_id, data, constraints, result):
             break
         reasons.append(answer["reason"])
         details = json.loads(best.details_json)
-        # The coordinator's constraints are preview-only (run_constraints): nothing saved changes,
-        # and apply re-validates the option against them. explain_changes adds the reason to the text.
-        details["ai_adjustment"] = {"reasons": list(reasons), "constraints": details.get("run_constraints", [])}
+        details["explanation"] = f"AI adjusted this plan: {' '.join(reasons)} {details['summary']}"
         best.details_json = json.dumps(details)
         result = candidate
     return result

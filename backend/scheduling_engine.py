@@ -28,7 +28,6 @@ from __future__ import annotations
 import json
 import math
 from collections import Counter
-from itertools import combinations, product
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta, timezone, tzinfo
 from uuid import UUID, uuid4
@@ -1157,218 +1156,6 @@ def member_search(ctx: Context, member: Member, budget: SearchBudget,
     return search(earliest, None, (), member.required_artists, required, optional, [], ())
 
 
-def plan_is_valid(ctx: Context, member: Member, plan: dict) -> bool:
-    single = replace(ctx, members=[member], problems=[])
-    return not validate_items(single, plan_items(single, {member.user_id: plan}))
-
-
-def timed_plan(ctx: Context, member: Member, slots, budget: SearchBudget, gaps: dict | None = None) -> dict | None:
-    """A validated plan in which `member` attends exactly `slots`, or None if none exists.
-
-    Full attendance with late arrival is tried first. Otherwise this searches every order of
-    the sets, required breaks and meetups using each set's minimum attendance and the earliest
-    start for each event, which is the same dominance argument member_search uses. `gaps` maps
-    a break index to the number of sets that must precede it, so the caller can ask for a
-    specific break position. A None result is only a proof when `budget.exhausted` is false.
-    """
-    slots = sorted(slots, key=slot_order)
-    if gaps is None:
-        visits = rebuild(slots, ctx.walk_minutes, member.max_walk)
-        if len(visits) == len(slots):
-            plan = plan_for_visits(ctx, member, visits)
-            if not plan["unplaced"] and plan_is_valid(ctx, member, plan):
-                return plan
-    rule_index = {id(rule): index for index, rule in enumerate(member.breaks)}
-    events = tuple(
-        PlanningEvent(max(slot.start, member.available_from or slot.start),
-                      min(slot.end, member.available_until or slot.end),
-                      timedelta(minutes=slot.minutes * (1 - MAX_LATE_FRACTION)), slot.stage_id, slot)
-        for slot in slots
-    ) + tuple(sorted(
-        [PlanningEvent(rule.start, rule.end, timedelta(minutes=rule.minutes), rule.stage_id, break_rule=rule)
-         for rule in member.breaks]
-        + [PlanningEvent(start, end, end - start, meetup_stage(ctx, location)) for start, end, location in member.meetups],
-        key=lambda e: (e.end, e.start, e.stage_id or ""),
-    ))
-
-    def allowed(event, chosen_count):
-        if gaps is None or event.break_rule is None:
-            return True
-        return gaps.get(rule_index[id(event.break_rule)], chosen_count) == chosen_count
-
-    def search(cursor, last, pending, remaining, chosen, placed):
-        if not budget.visit():
-            return None
-        if any(e.earliest_end(cursor) > e.end for e in remaining):
-            return None
-        if gaps is not None and any(e.break_rule is not None and gaps.get(rule_index[id(e.break_rule)], 0) < len(chosen)
-                                    for e in remaining):
-            return None
-        if not remaining:
-            breaks = [(event.break_rule, start) for event, start in placed + pending if event.break_rule is not None]
-            witness = {"visits": chosen, "breaks": breaks, "unplaced": [], "dropped": []}
-            return witness if plan_is_valid(ctx, member, witness) else None
-        for event in remaining:
-            if not allowed(event, len(chosen)):
-                continue
-            start, resolved = event_start(ctx, member, event, last, pending, cursor)
-            end = start + event.duration
-            if end > event.end:
-                continue
-            if event.stage_id is None:
-                next_last, next_pending, next_placed = last, pending + ((event, start),), placed
-            else:
-                next_last, next_pending = (event.stage_id, end), ()
-                next_placed = placed + resolved + ((event, start),)
-            rest = tuple(e for e in remaining if e is not event)
-            next_chosen = chosen
-            if event.slot is not None:
-                slot = event.slot
-                next_chosen = chosen + [(replace(slot, end=end, official_end=slot.end), minutes_between(slot.start, start))]
-            result = search(end, next_last, next_pending, rest, next_chosen, next_placed)
-            if result is not None or budget.exhausted:
-                return result
-        return None
-
-    earliest = min((e.start for e in events), default=datetime.min.replace(tzinfo=timezone.utc))
-    return search(earliest, None, (), events, [], ())
-
-
-def break_gaps(plan: dict, member: Member) -> dict:
-    """For each required break, how many of the member's sets come before it."""
-    ends = sorted(slot.end for slot, _ in plan["visits"])
-    gaps = {}
-    for rule, start in plan["breaks"]:
-        index = next((i for i, candidate in enumerate(member.breaks) if candidate == rule and i not in gaps), None)
-        if index is None:  # a clipped copy of the rule
-            index = next(i for i, candidate in enumerate(member.breaks)
-                         if candidate.label == rule.label and candidate.minutes == rule.minutes and i not in gaps)
-        gaps[index] = sum(end <= start for end in ends)
-    return gaps
-
-
-COMBINATION_LIMIT = 256
-
-
-def member_alternatives(ctx: Context, member: Member, plan: dict, budget: SearchBudget):
-    """Yield feasible plans for one member whose attended sets or break positions differ from `plan`.
-
-    Supported model: a member's plan is the set of performances they attend (each for at least
-    half its length), plus, for each required break, which pair of sets it falls between. Feasible
-    plans are closed under removing a set that no requirement needs, because removing a set only
-    frees time and widens walking gaps under the single walking duration. So if any other feasible
-    plan exists, one of these is feasible:
-      1. the current plan minus one optional set (same timings);
-      2. the current plan plus one set, or with one set swapped for another;
-      3. another choice of one set per required artist;
-      4. the same sets with the required breaks in different gaps.
-    Steps 2-4 are only reached when the plan has no optional set, so they search small inputs
-    with timed_plan. Each candidate is validated by the caller.
-    """
-    current = [slot for slot, _ in plan["visits"]]
-    ids = {slot.id for slot in current}
-    covered = Counter(slot.artist_id for slot in current)
-    optional = [(slot, late) for slot, late in plan["visits"]
-                if slot.artist_id not in member.required_artists or covered[slot.artist_id] > 1]
-    for slot, late in sorted(optional, key=lambda v: (member.value(v[0]) * fraction(*v), slot_order(v[0]))):
-        visits = [v for v in plan["visits"] if v[0].id != slot.id]
-        yield plan_for_visits(ctx, member, visits)
-
-    eligible = [slot for slot in ctx.slots if slot.id not in member.hard_blocked]
-    by_value = sorted(eligible, key=lambda s: (-member.value(s), slot_order(s)))
-    originals = [ctx.by_id[slot.id] for slot in current]
-    for slot in by_value:
-        if slot.id not in ids and not budget.exhausted:
-            yield timed_plan(ctx, member, originals + [slot], budget)
-    for old in originals:
-        for slot in by_value:
-            if slot.id not in ids and not budget.exhausted:
-                yield timed_plan(ctx, member, [s for s in originals if s.id != old.id] + [slot], budget)
-
-    choices = [[s for s in eligible if s.artist_id == artist] for artist in sorted(member.required_artists)]
-    combos = 0
-    for combo in product(*choices):
-        if {s.id for s in combo} == ids or len({s.id for s in combo}) < len(combo):
-            continue
-        combos += 1
-        if combos > COMBINATION_LIMIT or budget.exhausted:
-            budget.exhausted = True
-            return
-        yield timed_plan(ctx, member, list(combo), budget)
-
-    if member.breaks:
-        baseline_gaps = break_gaps(plan, member)
-        for assignment in product(range(len(current) + 1), repeat=len(member.breaks)):
-            gaps = dict(enumerate(assignment))
-            if gaps == baseline_gaps:
-                continue
-            combos += 1
-            if combos > COMBINATION_LIMIT or budget.exhausted:
-                budget.exhausted = True
-                return
-            yield timed_plan(ctx, member, originals, budget, gaps)
-
-
-SUGGESTIONS = {
-    "required_artist": "Change the artist to a Must See preference, or remove the exclusion or requirement it conflicts with.",
-    "required_break": "Widen the break's time window or shorten the break.",
-    "walking": "Allow more walking time between these sets, or skip one of them.",
-    "walking_limit": "Raise the maximum walking time, or plan sets on the same stage.",
-    "time_window": "Widen the arrival and departure times.",
-    "meetup": "Move the meetup or widen the arrival and departure times.",
-    "blocked_performance": "Remove the exclusion or time limit, or choose a different set.",
-    "requirement_conflict": "Make one of these a Must See preference instead of a requirement, or remove one of them.",
-    "break_conflict": "Widen the break's time window, shorten it, or make the artist a Must See instead of required.",
-    "meetup_conflict": "Move the meetup, or make the artist a Must See instead of required.",
-    "search_limit": "Generate again with fewer requirements. The search stopped before it could finish, so this is not proof that no schedule exists.",
-    "no_feasible_schedule": "Review required artists, rest windows, walking limits and meetups, then generate again.",
-}
-
-
-def requirement_conflicts(ctx: Context) -> list[dict]:
-    """Pairs of confirmed hard requirements that no plan can satisfy together, for one member each.
-
-    Each pair is checked on its own with the exact timing search, so a reported pair is a proof
-    (budget permitting) and the user can see which requests to revise.
-    """
-    found = []
-    for member in ctx.members:
-        budget = SearchBudget()
-        sets = {artist: [s for s in ctx.slots if s.artist_id == artist and s.id not in member.hard_blocked]
-                for artist in sorted(member.required_artists)}
-
-        def fits(required=(), breaks=(), meetups=()):
-            probe = replace(member, required_artists=set(required), breaks=list(breaks), meetups=list(meetups))
-            choices = [sets[a] for a in required]
-            return any(timed_plan(ctx, probe, list(combo), budget) is not None
-                       for combo in product(*choices) if len({s.id for s in combo}) == len(combo))
-
-        def labels(artist):
-            return " or ".join(s.label() for s in sets[artist])
-
-        for first, second in combinations(sets, 2):
-            if sets[first] and sets[second] and not fits((first, second)):
-                found.append({"code": "requirement_conflict", "user_id": member.user_id, "artist_id": first,
-                              "related_artist_id": second,
-                              "message": f"Required artists {labels(first)} and {labels(second)} "
-                                         f"cannot both be attended: the sets overlap or leave too little time to walk."})
-        for artist in sets:
-            if not sets[artist]:
-                continue
-            for rule in member.breaks:
-                if not fits((artist,), breaks=(rule,)):
-                    found.append({"code": "break_conflict", "user_id": member.user_id, "artist_id": artist,
-                                  "start": iso(rule.start), "end": iso(rule.end), "duration_minutes": rule.minutes,
-                                  "message": f"The {rule.minutes:g}-minute {rule.label} break between {clock(rule.start, ctx.zone)} "
-                                             f"and {clock(rule.end, ctx.zone)} cannot fit around required artist {labels(artist)}."})
-            for meetup in member.meetups:
-                if not fits((artist,), meetups=(meetup,)):
-                    found.append({"code": "meetup_conflict", "user_id": member.user_id, "artist_id": artist,
-                                  "message": f"The meetup at {meetup[2]} at {clock(meetup[0], ctx.zone)} conflicts with "
-                                             f"required artist {labels(artist)}."})
-    return found
-
-
 def canonical_items(rows: list[dict]) -> tuple:
     """Include schedule content and scope, excluding generated identifiers and metadata."""
     return tuple(sorted(
@@ -1393,7 +1180,7 @@ def generate_options_result(data: dict) -> GenerationResult:
     diagnostics: dict[tuple, ScheduleDiagnostic] = {}
 
     def diagnose(problem):
-        diagnostic = ScheduleDiagnostic(**{"suggestion": SUGGESTIONS.get(problem.get("code")), **problem})
+        diagnostic = ScheduleDiagnostic(**problem)
         key = (diagnostic.code, diagnostic.user_id, diagnostic.performance_id, diagnostic.message)
         diagnostics.setdefault(key, diagnostic)
 
@@ -1493,16 +1280,15 @@ def generate_options_result(data: dict) -> GenerationResult:
             kept = {primary: kept[primary], best_alternative[0]: best_alternative[1]}
 
         if len(kept) == 1:
-            # Complete search for the supported model (see member_alternatives). Members are
-            # validated independently, so changing one member's plan is enough.
             for member in ctx.members:
                 uid = member.user_id
-                pattern = attendance_pattern(ctx, member, baseline[uid])
-                for alternative in member_alternatives(ctx, member, baseline[uid], budget):
-                    if alternative is not None and attendance_pattern(ctx, member, alternative) != pattern:
-                        keep(first, {**baseline, uid: alternative}, diversified=True)
-                    if len(kept) >= 2 or budget.exhausted:
-                        break
+                other_rows = any(plan["visits"] or plan["breaks"] for other, plan in baseline.items() if other != uid)
+                alternative = member_search(
+                    ctx, member, budget, different_from=attendance_pattern(ctx, member, baseline[uid]),
+                    require_visit=not (other_rows or any(m.meetups or m.breaks for m in ctx.members)),
+                )
+                if alternative is not None:
+                    keep(first, {**baseline, uid: alternative}, diversified=True)
                 if len(kept) >= 2 or budget.exhausted:
                     break
 
@@ -1516,16 +1302,8 @@ def generate_options_result(data: dict) -> GenerationResult:
         if budget.exhausted:
             diagnose({"code": "search_limit", "message": "The search limit was reached before another feasible schedule could be found."})
         elif ranked:
-            diagnose({"code": "no_distinct_alternative", "message": "Only one schedule fits the current requirements: no other choice of sets or break times satisfies them."})
+            diagnose({"code": "no_distinct_alternative", "message": "The search found no other attendance pattern that fits the current requirements."})
         else:
-            # Lead with the pairs of confirmed requirements that cannot hold together.
-            conflicts = requirement_conflicts(ctx)
-            earlier = list(diagnostics.values())
-            diagnostics.clear()
-            for problem in conflicts:
-                diagnose(problem)
-            for diagnostic in earlier:
-                diagnostics.setdefault((diagnostic.code, diagnostic.user_id, diagnostic.performance_id, diagnostic.message), diagnostic)
             diagnose({"code": "no_feasible_schedule", "message": "No schedule satisfies all current requirements. Review required artists, walking limits, rest windows, and meetups."})
 
     group_id = UUID(ctx.group_id)

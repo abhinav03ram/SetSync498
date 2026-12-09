@@ -167,92 +167,16 @@ struct AuthResponse: Codable, Sendable {
 
 struct ConflictRequest: Codable, Sendable {
     let performanceIds: [String]
-    /// The member's complete plan, including unsaved edits. The server checks it against the lineup.
-    var items: [ConflictItemDraft]? = nil
-    var walkingMinutes: Int? = nil
-}
-
-struct ConflictItemDraft: Codable, Equatable, Sendable {
-    let id: String
-    let itemType: String
-    let performanceId: String?
-    let startTime: String
-    let endTime: String
-    var breakName: String? = nil
-    var breakLocation: String? = nil
-
-    init(_ item: ScheduleItem) {
-        id = item.id; itemType = item.itemType; performanceId = item.performanceId
-        startTime = item.startTime; endTime = item.endTime
-        breakName = item.breakName; breakLocation = item.breakLocation
-    }
 }
 
 struct ConstraintCreateRequest: Codable, Sendable {
     let userId: String?
     let type: String
     let parametersJson: String
-    /// A confirmed revision of this saved input, which the server replaces in one step.
-    var replacesId: String? = nil
 }
 
 struct ExplanationResponse: Codable, Sendable {
     let explanation: String
-}
-
-/// Deterministic conflict analysis from POST /ai/explain-conflict.
-struct ConflictExplanationResponse: Codable, Sendable {
-    let explanation: String
-    var conflicts: [ConflictDetail]? = nil
-    var scheduleSource: String? = nil
-    var walkingMinutes: Double? = nil
-}
-
-struct ConflictDetail: Codable, Equatable, Sendable {
-    let type: String
-    let performanceIds: [String]
-    let message: String
-    var otherLabel: String? = nil
-    var overlapMinutes: Double? = nil
-    var availableMinutes: Double? = nil
-    var requiredWalkMinutes: Double? = nil
-    var shortfallMinutes: Double? = nil
-    var recommendations: [ConflictRecommendation] = []
-    var noAlternativeReason: String? = nil
-}
-
-struct ConflictRecommendation: Codable, Equatable, Sendable, Identifiable {
-    let kind: String
-    let message: String
-    let changes: [ConflictChange]
-    let proposedItems: [ProposedItem]
-    let preferenceChange: Double
-    let resolvesAllConflicts: Bool
-    var id: String { kind + message }
-    /// Attendance adjustments keep every set; the other kinds swap in a different performance.
-    var isAttendanceAdjustment: Bool { ["leave_earlier", "arrive_later", "shorten_both"].contains(kind) }
-}
-
-struct ConflictChange: Codable, Equatable, Sendable {
-    let action: String
-    let performanceId: String
-    var replacedPerformanceId: String? = nil
-    let artistName: String
-    let stageName: String
-    let startTime: String
-    let endTime: String
-    var previousStartTime: String? = nil
-    var previousEndTime: String? = nil
-}
-
-struct ProposedItem: Codable, Equatable, Sendable {
-    let id: String?
-    let itemType: String
-    let performanceId: String?
-    let startTime: String
-    let endTime: String
-    var breakName: String? = nil
-    var breakLocation: String? = nil
 }
 
 struct FestivalUpdateRequest: Codable, Sendable {
@@ -409,8 +333,6 @@ struct ScheduleDiagnostic: Codable, Equatable, Sendable {
     let message: String
     var userId: String? = nil
     var performanceId: String? = nil
-    /// An input change the member could make. Never applied automatically.
-    var suggestion: String? = nil
 }
 
 enum ScheduleObjective: String, Codable, CaseIterable, Sendable {

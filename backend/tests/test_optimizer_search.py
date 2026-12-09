@@ -89,10 +89,7 @@ def test_exact_search_finds_partial_attendance_with_required_rest():
 
 
 def test_exact_search_proves_no_alternative_or_reports_limit(monkeypatch):
-    # Echo overlaps all of Nova. Even attending half of each set leaves only 20 minutes of Echo
-    # after the walk, so proving that no alternative exists needs the exact timing search.
-    fixture = data([perf("p1", "nova", "grove", "14:00", "15:00"), perf("p2", "echo", "canopy", "14:00", "15:00")],
-                   [], [A], constraints=[required("nova")])
+    fixture = data([perf("p1", "nova", "grove", "14:00", "15:00")], [], [A], constraints=[required("nova")])
     result = engine.generate_options_result(fixture)
     assert len(result.options) == 1
     assert [d.code for d in result.diagnostics] == ["no_distinct_alternative"]

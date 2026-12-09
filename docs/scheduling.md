@@ -70,41 +70,14 @@ changes, with a 10-minute backend default. Requests can supply `walking_minutes`
 its current walking allowance. Stored options keep that duration for apply-time validation. The
 festival database has no stage-pair walking data.
 
-### Alternative search (Trello #25)
-
-When the strategies converge on one plan, the engine first tries low-cost variations (dropping one set
-and re-planning). If that still leaves one plan, `member_alternatives` searches each member in turn.
-Members are validated independently, so one member's different plan is enough for a distinct option.
-
-Supported model: a member's plan is the set of performances they attend, each for at least half its
-length, plus the gap (between which two sets) each required break falls in. Two options are distinct when some
-member's attended sets or break gaps differ. Timing-only variants inside the same gap are not
-alternatives. Feasible plans are closed under removing a set that no requirement needs, because
-removing a set only frees time and widens walking gaps under the single walking duration. So if any
-other feasible plan exists, one of these is feasible, and the search tries them in this order:
-
-1. the current plan minus one optional set (same timings, which always succeeds when such a set exists);
-2. the current plan plus one set, or with one set swapped for another;
-3. another choice of one set per required artist;
-4. the same sets with the required breaks in different gaps.
-
-Steps 2-4 only run when the plan has no optional set, so their inputs are small. Each candidate is
-checked with `timed_plan`: full attendance first, then an exact search over event orders using
-minimum attendance and earliest starts. Every option passes `validate_items`. `test_alternative_completeness.py`
-compares the result with an exhaustive 10-minute-grid reference on random single-member festivals,
-including partial attendance, exclusions, required artists and breaks.
-
-Result diagnostics distinguish the cases:
-
-| Code | Meaning |
-|---|---|
-| (none, two or more options) | At least two distinct feasible plans. |
-| `no_distinct_alternative` | Exactly one plan exists in the supported model (the search completed). |
-| `no_feasible_schedule` | No plan exists. Preceded by `requirement_conflict`, `break_conflict` or `meetup_conflict` when a pair of confirmed requirements cannot hold together. |
-| `search_limit` | The node budget (30,000) or the 256-combination cap ran out first. This is not a proof. |
-
-Every diagnostic can carry a `suggestion` (for example "Widen the break's time window"). Suggestions are
-never applied automatically.
+Fallback search first considers low-cost changes to existing routes. It can also search chronological
+orders of performances, mandatory breaks and meetups per member with time-window and remaining
+requirement pruning. Flexible break placement considers alternative orders so one flexible break
+cannot permanently block a tighter window. Attendance and required activity content identifies
+duplicate options. Search uses a canonical feasible time placement for a given event order and
+does not enumerate timing-only variants. If its work budget runs out, it returns a `search_limit`
+diagnostic. An exhausted search without hitting the budget can rule out additional attendance choices
+or event orders within this model.
 
 The generation response is `{options, diagnostics}`. Each diagnostic has a code, message and relevant
 member, artist, performance or time fields where applicable. The latest batch and its rank and
@@ -129,18 +102,12 @@ against current requirements. Regeneration leaves the active and personal schedu
   "feasibility": {"feasible": true, "checks": ["..."], "problems": [], "notes": []},
   "assumptions": {"weights": {"must_see": 3.0, "interested": 1.0, "skip": -2.0, "unrated": 0.0}, "walking_minutes_between_stages": 10, "max_late_fraction": 0.5, "meetup_minutes": 15},
   "constraints_applied": [{"user_id": null, "type": "break", "parameters": {}}],
-  "same_as": ["max_must_sees"],
-  "changes": {"<user_id>": {"baseline": "applied_plan", "added": [], "removed": [], "replaced": [], "adjusted": [],
-              "breaks_added": [], "breaks_moved": [], "breaks_removed": [], "requirements": [], "summary": "..."}},
-  "explanation": "...", "explained_for": "<user_id>"
+  "same_as": ["max_must_sees"]
 }
 ```
 
 `score` = `metrics.total_score`. `satisfaction` = member score / best score they could get alone; `fairness` = lowest satisfaction.
 `same_as` lists strategies that produced this exact plan. Apply only reads `items`.
-`changes` and `explanation` come from `ai_explain.explain_changes` (see docs/ai.md). Both generation routes
-attach them before storing the batch. `POST /schedule-options/generate` accepts an optional
-`baseline_option_id` to compare against an unapplied option instead of the applied group plan.
 
 ## Engine API (for Agent 5)
 

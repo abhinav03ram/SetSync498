@@ -118,8 +118,6 @@ final class AppStore {
     func title(_ item: ScheduleItem) -> String { performance(item).map { artist($0.artistId) } ?? item.breakName ?? item.itemType.capitalized }
     func subtitle(_ item: ScheduleItem) -> String { performance(item).map { stage($0.stageId) } ?? item.breakLocation ?? (item.itemType == "break" ? "" : "Planning input") }
     func attendance(_ item: ScheduleItem) -> String { item.userId.map { person($0) } ?? "Whole group" }
-    /// The option's change explanation for the signed-in member, if the server provided one.
-    func changes(_ option: ScheduleOption) -> OptionChanges? { user.flatMap { details(option).changes[$0.id] } }
     func details(_ option: ScheduleOption) -> OptionDetails { (try? APIClient.decoder().decode(OptionDetails.self, from: Data(option.detailsJson.utf8))) ?? OptionDetails(explanation: "Review the server-provided details below.") }
 
     func start() async {

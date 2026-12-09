@@ -26,9 +26,7 @@ def test_seed(db_path):
     seed(db_path)
     with transaction(db_path) as db:
         assert [tuple(r) for r in before] == [tuple(r) for r in db.execute("SELECT * FROM users")]
-        # The Electric Forest sample has 7 sets; the Spotify smoke-test festival adds one more.
-        assert db.execute("SELECT count(*) FROM performances WHERE festival_id=?", (uid(10),)).fetchone()[0] == 7
-        assert db.execute("SELECT count(*) FROM performances").fetchone()[0] == 8
+        assert db.execute("SELECT count(*) FROM performances").fetchone()[0] == 7
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
 
 def test_old_database_gains_festival_timezone(tmp_path):

@@ -136,10 +136,6 @@ class ScheduleDiagnostic(Model):
     start: AwareDatetime | None = None
     end: AwareDatetime | None = None
     duration_minutes: float | None = None
-    # Additive fields: requirement conflicts name both sides, and every diagnostic can suggest
-    # an input change for the user to make. Nothing is relaxed automatically.
-    related_artist_id: str | None = None
-    suggestion: str | None = None
 
 class ScheduleItem(Model):
     id: UUID

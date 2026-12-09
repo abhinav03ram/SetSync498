@@ -468,15 +468,9 @@ struct PersonalPlanReviewView: View {
 struct TimingFixView: View {
     @Environment(AppStore.self) private var store
     let walkMinutes: Int
-    @State private var analysis: ConflictExplanationResponse?
-    @State private var analysedItems: [ScheduleItem]?
+    @State private var explanation: String?
     @State private var reviewItems: [ScheduleItem]?
     private var issue: TimingIssue? { AppStore.issues(items: store.personalItems, performances: store.performances, walkMinutes: walkMinutes).first }
-    /// The server's analysis of this issue, only while it describes the plan currently on screen.
-    private var detail: ConflictDetail? {
-        guard let issue, analysedItems == store.personalItems else { return nil }
-        return ConflictAnalysis.match(issue, in: analysis?.conflicts ?? [])
-    }
     var body: some View {
         SheetShell(title: issue?.overlap == true ? "Resolve overlap" : "Fix walking time") {
             Screen {
@@ -486,58 +480,28 @@ struct TimingFixView: View {
                         Text("\(FestivalClock.range(issue.first.startTime, issue.first.endTime))\n\(FestivalClock.range(issue.second.startTime, issue.second.endTime))").font(.subheadline).foregroundStyle(.secondary)
                         Text(issue.overlap ? "You can’t attend both whole sets." : "\(issue.availableMinutes) minutes between sets; allow \(issue.walkMinutes) minutes to walk.")
                     }
-                    if let detail {
-                        Card {
-                            Eyebrow("Why this is a conflict")
-                            Text(detail.message)
-                            if let available = detail.availableMinutes, let required = detail.requiredWalkMinutes, let short = detail.shortfallMinutes {
-                                Text("\(Int(available.rounded())) min available · \(Int(required.rounded())) min walk · \(Int(short.rounded())) min short")
-                                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    if let explanation { Card { Eyebrow("AI explanation"); Text(explanation) } }
+                    Button("Explain this conflict") {
+                        Task { await store.perform { let result: ExplanationResponse = try await store.repository.execute(try .write(store.groupPath + "/ai/explain-conflict", ConflictRequest(performanceIds: [issue.first.performanceId, issue.second.performanceId].compactMap { $0 }))); explanation = result.explanation } }
+                    }.disabled(!store.writable)
+                    Eyebrow("Recommended fixes · only your plan")
+                    ForEach(WalkingReplacement.options(for: issue, items: store.personalItems,
+                                                       performances: store.performances, walkingMinutes: walkMinutes)) { option in
+                        Button { reviewItems = option.proposed } label: {
+                            Card {
+                                ActionRow(title: "Replace \(store.title(option.original)) with \(store.artist(option.performance.artistId))",
+                                          subtitle: "\(store.stage(option.performance.stageId)) · \(FestivalClock.range(option.performance.startTime, option.performance.endTime))",
+                                          symbol: "arrow.left.arrow.right")
                             }
-                        }.accessibilityIdentifier("timingFix.explanation")
-                    } else if let analysis, analysedItems == store.personalItems {
-                        Card { Eyebrow("Explanation"); Text(analysis.explanation) }
+                        }.buttonStyle(.plain)
                     }
-                    Button(analysis == nil ? "Explain this conflict" : "Check again") { Task { await explain() } }.disabled(!store.writable)
-                    if let detail {
-                        Eyebrow("Recommended fixes · checked against your whole plan")
-                        ForEach(detail.recommendations) { recommendation in
-                            Button { reviewItems = ConflictAnalysis.items(recommendation, original: store.personalItems, user: store.user?.id, scheduleID: store.personalItems.first?.scheduleId ?? store.activeSchedule?.id ?? "") } label: {
-                                Card {
-                                    ActionRow(title: recommendation.message,
-                                              subtitle: recommendation.isAttendanceAdjustment ? "Changes when you arrive or leave · keeps both sets" : "Changes which performance you see",
-                                              symbol: recommendation.isAttendanceAdjustment ? "clock.arrow.circlepath" : "arrow.left.arrow.right")
-                                    if !recommendation.resolvesAllConflicts {
-                                        Text("Other conflicts in your plan stay as they are.").font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                            }.buttonStyle(.plain)
-                        }
-                        if detail.recommendations.isEmpty {
-                            Card { Label(detail.noAlternativeReason ?? "No suitable alternative is available.", systemImage: "exclamationmark.circle") }
-                                .accessibilityIdentifier("timingFix.noAlternative")
-                        }
-                    } else {
-                        // Offline, or before the server has checked the plan: local suggestions to review.
-                        Eyebrow("Suggestions · review before saving")
-                        ForEach(WalkingReplacement.options(for: issue, items: store.personalItems,
-                                                           performances: store.performances, walkingMinutes: walkMinutes)) { option in
-                            Button { reviewItems = option.proposed } label: {
-                                Card {
-                                    ActionRow(title: "Replace \(store.title(option.original)) with \(store.artist(option.performance.artistId))",
-                                              subtitle: "\(store.stage(option.performance.stageId)) · \(FestivalClock.range(option.performance.startTime, option.performance.endTime))",
-                                              symbol: "arrow.left.arrow.right")
-                                }
-                            }.buttonStyle(.plain)
-                        }
-                        if issue.overlap, let artistID = store.performance(issue.second)?.artistId {
-                            let alternatives = store.performances.filter { $0.artistId == artistID && $0.id != issue.second.performanceId }
-                            ForEach(alternatives) { p in
-                                let replacement = store.personalItems.filter { $0.id != issue.second.id } + [store.item(for: p)]
-                                if PersonalPlanReview(original: store.personalItems, proposed: replacement,
-                                                      performances: store.performances, walkingMinutes: walkMinutes).canSave {
-                                    Button { reviewItems = replacement } label: { Card { ActionRow(title: "Keep \(store.title(issue.first)); see \(store.artist(p.artistId)) later", subtitle: "\(FestivalClock.range(p.startTime, p.endTime)) · \(store.stage(p.stageId))", symbol: "star") } }.buttonStyle(.plain)
-                                }
+                    if issue.overlap, let artistID = store.performance(issue.second)?.artistId {
+                        let alternatives = store.performances.filter { $0.artistId == artistID && $0.id != issue.second.performanceId }
+                        ForEach(alternatives) { p in
+                            let replacement = store.personalItems.filter { $0.id != issue.second.id } + [store.item(for: p)]
+                            if PersonalPlanReview(original: store.personalItems, proposed: replacement,
+                                                  performances: store.performances, walkingMinutes: walkMinutes).canSave {
+                                Button { reviewItems = replacement } label: { Card { ActionRow(title: "Keep \(store.title(issue.first)); see \(store.artist(p.artistId)) later", subtitle: "\(FestivalClock.range(p.startTime, p.endTime)) · \(store.stage(p.stageId))", symbol: "star") } }.buttonStyle(.plain)
                             }
                         }
                     }
@@ -548,42 +512,6 @@ struct TimingFixView: View {
             }.navigationDestination(isPresented: Binding(get: { reviewItems != nil }, set: { if !$0 { reviewItems = nil } })) {
                 if let reviewItems { PersonalPlanReviewView(original: store.personalItems, proposed: reviewItems, walkingMinutes: walkMinutes) }
             }
-            .task(id: store.personalItems) { if store.writable && issue != nil { await explain() } }
-        }
-    }
-
-    private func explain() async {
-        guard let issue else { return }
-        let items = store.personalItems
-        await store.perform {
-            let request = ConflictRequest(performanceIds: [issue.first.performanceId, issue.second.performanceId].compactMap { $0 },
-                                          items: items.map(ConflictItemDraft.init), walkingMinutes: walkMinutes)
-            let result: ConflictExplanationResponse = try await store.repository.execute(try .write(store.groupPath + "/ai/explain-conflict", request))
-            analysis = result; analysedItems = items
-        }
-    }
-}
-
-/// Connects the server's conflict analysis to the plan on screen.
-enum ConflictAnalysis {
-    static func match(_ issue: TimingIssue, in conflicts: [ConflictDetail]) -> ConflictDetail? {
-        let ids = Set([issue.first.performanceId, issue.second.performanceId].compactMap { $0 })
-        return conflicts.first { Set($0.performanceIds) == ids } ?? conflicts.first { !Set($0.performanceIds).isDisjoint(with: ids) }
-    }
-
-    /// The proposed plan as editable items. Existing items keep their identity (and inheritance,
-    /// which savePersonal turns into personal copies); newly added performances get new IDs.
-    static func items(_ recommendation: ConflictRecommendation, original: [ScheduleItem], user: String?, scheduleID: String) -> [ScheduleItem] {
-        let existing = Dictionary(uniqueKeysWithValues: original.map { ($0.id, $0) })
-        return recommendation.proposedItems.map { proposed in
-            if let id = proposed.id, let old = existing[id] {
-                return ScheduleItem(id: old.id, scheduleId: old.scheduleId, performanceId: proposed.performanceId, userId: old.userId,
-                                    itemType: proposed.itemType, startTime: proposed.startTime, endTime: proposed.endTime,
-                                    breakName: old.breakName, breakLocation: old.breakLocation, marker: old.marker, isInherited: old.isInherited)
-            }
-            return ScheduleItem(id: UUID().uuidString, scheduleId: scheduleID, performanceId: proposed.performanceId, userId: user,
-                                itemType: proposed.itemType, startTime: proposed.startTime, endTime: proposed.endTime,
-                                breakName: proposed.breakName, breakLocation: proposed.breakLocation)
         }
     }
 }

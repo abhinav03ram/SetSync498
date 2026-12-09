@@ -14,15 +14,11 @@ Built as a demo: the normal flows work on real data; unusual input is not handle
 | Method | Path | What it does |
 |---|---|---|
 | POST | `/groups/{id}/ai/parse-request` | Text → `ConstraintCreateRequest` list for the user to confirm. Saves nothing. |
-| POST | `/groups/{id}/constraints` | Check and save one constraint. `replaces_id` revises a saved one in the same step; an identical input is not saved twice. |
+| POST | `/groups/{id}/constraints` | Check and save one constraint. |
 | GET | `/groups/{id}/constraints` | All constraints of the group. |
 | DELETE | `/groups/{id}/constraints/{cid}` | Delete one constraint of the group. |
-
-Members save and delete only their own inputs; whole-group inputs (`user_id` null) are the organizer's (403 otherwise).
-`parse-request` sets `replaces_id` on a parsed break with the same label, or on a `time_window` or
-`max_walking_time`, when the member already has one. The member sees this on the review screen before confirming.
 | POST | `/groups/{id}/ai/suggest-schedules` | Text → constraints for this run only, added to the saved ones → Agent 4 engine → options → coordinator loop (below) → options stored in `schedule_options`. |
-| POST | `/groups/{id}/ai/explain-conflict` | The caller's plan (saved, or unsaved `items`) → structured conflicts and validated recommendations. Read-only. |
+| POST | `/groups/{id}/ai/explain-conflict` | `performance_ids` → plain-text explanation and a recommended alternative, from real data. |
 
 Errors: 403 not a member, 422 unknown constraint type / missing parameter / unknown artist or stage / nothing understood,
 502 the LLM call failed, its answer was not the expected JSON, or `AI_API_KEY` is not set.
@@ -96,54 +92,49 @@ engine returns a plan with no tradeoffs and 0 stage changes instead of 1, at the
 | Iterative loop with the engine as the tool | `negotiate` | The coordinator proposes a constraint, the engine runs again, the result is kept only if it is better. |
 | Fallback | `suggest_schedules`: the `try` / `except` | A failed coordinator does not fail the request. |
 
-## Conflict explanation (`explain_conflicts` in `ai_explain.py`, Trello #27)
+## Conflict explanation (`explain_conflicts` in `ai_explain.py`)
 
-Request: `{performance_ids?, items?, walking_minutes?}`. Without `items` the caller's saved personal plan is
-used. `items` (unsaved edits) are checked first: own scope only (403), performances from the group's
-lineup, attendance inside the set (422). `performance_ids` narrows the report to those sets, and adds any
-not in the plan at full length. Confirmed meetups are part of the day even if the plan omits them.
+The lineup is turned into Agent 4's `Slot` objects (`load_slots`: sorted by start, with a label such as
+`Nova (Grove, 09:00-10:00)` in festival time). For each two chosen sets in a row, one of:
 
-Detection uses attendance windows, so valid partial attendance is not a conflict:
+- they overlap: both labels and the minutes shared;
+- they are on different stages: the minutes left to walk.
 
-- `overlap`: any two entries that overlap, consecutive or not;
-- `walking`: consecutive located entries on different stages (not across an overnight reset) whose longest
-  free stretch between them, after breaks and meetups, is shorter than the walking allowance. The response
-  gives `available_minutes`, `required_walk_minutes` and `shortfall_minutes`.
+Then a recommendation for each choice the user has (keep the first set, or keep the second). `recommend` asks Agent 4's
+`suggest_replacements` for the sets that play during the dropped set and fit next to the kept one, ranked by the user's own
+preferences, and takes the first one the user reaches on time and has not marked skip:
+"To keep Nova, you could swap Vale for Lumen (Grove, 10:00-11:00)." The suggestion can be the same artist's other set,
+i.e. an alternative time. When no set qualifies it says so: "If you keep Vale, no other set fits in place of Nova."
 
-Candidate fixes: leave the earlier set early, arrive late to the later set, shorten both (each keeps at least
-half), another set by the same artist, or a different set playing at the same time (not one marked skip).
-Each candidate is the complete plan with that change. It is accepted only if the target conflict is gone,
-no overlap or short walk appears that was not already there, and the shared validator (`validate_items`, plus
-room for required breaks) reports nothing new: required and excluded artists, time windows, walking limits,
-breaks and meetups. `resolves_all_conflicts` is false when unrelated conflicts remain. With no accepted
-candidate, `no_alternative_reason` says so. The candidate classes are enumerated in full, so this is not a
-sampled search. Each recommendation's `proposed_items` is the plan the app opens in the normal personal-plan
-review, which saves through `PATCH /personal-schedule` and re-validates.
+"No conflicts found" when the sets neither overlap nor change stage.
 
-## Explaining a revised schedule (`explain_changes` in `ai_explain.py`, Trello #28)
+## Explaining a revised schedule (`explain_changes` in `ai_explain.py`)
 
-The flow: describe a request → `parse-request` → review and correct → `POST /constraints` (confirmed inputs are
-the only ones that count) → `POST /schedule-options/generate`, which reads them → options with explanations →
-apply, or describe another request. `suggest-schedules` uses the same engine and explanations; its parsed and
-coordinator inputs are preview-only `run_constraints` and are marked `preview_only` in the explanation.
+The flow in the app: the member describes a request, `parse-request` returns the constraints, the member checks and saves
+them (`POST /constraints`), then the app generates options with Agent 4's `POST /schedule-options/generate`, which reads
+the saved constraints. `explain_changes(db, group_id, user_id, options)` is the step after the engine has run:
 
-For each option and each member, `changes[user_id]` compares the member's share of the option with their share
-of the applied group plan (or with `baseline_option_id`). Sets are matched by performance ID: a set in both with
-new times is `adjusted`; a removed and an added set at overlapping times are `replaced`; breaks and meetups are
-matched by label (`breaks_added`, `breaks_moved`, `breaks_removed`). A reason is given only when the data shows it:
-a removed set whose time a new break now uses, an excluded or out-of-window set, an earlier exit followed by a
-new break or a walk, a later arrival after a walk. `requirements` restates each confirmed input the option meets
-(`hard`) and the soft preferences' outcome. `score_*` and `stage_changes_*` are before/after metrics. With no applied
-plan the baseline is `none`. `explanation` is a plain summary for the generating member, prefixed by
-"AI adjusted this plan:" when the coordinator changed it. No LLM is involved, so generation works without a provider.
+- For each option it compares the member's sets in that option (the engine's `members` entry) with the sets on their
+  current schedule (the group's active schedule: shared sets plus their own) and writes `explanation` into the option's
+  `details_json`: the engine's summary, then
+  "Compared with your current schedule, this plan adds nothing and drops Kestrel (Grove, 11:00-12:00)."
+  The app shows `explanation` under "Why this plan?".
+- Required artists are checked in the optimizer's final feasibility validator. Generation reports any
+  hard conflicts through structured diagnostics before the explanation helper is called.
 
 ## Limitations
 
-- Multi-day festivals: a parsed clock time always means the first day with sets.
-- The festival has no stage-pair walking data: one walking duration applies between any two stages.
-- The coordinator only sees the tradeoffs of one option, and "better" only means fewer tradeoffs. Its inputs are
-  preview-only and may belong to another member's tradeoff; applying such an option remains the organizer's decision.
+- Multi-day festivals: a clock time always means the first day with sets.
+- Any group member can add or delete any constraint of the group; the app only offers "whole group" to the organizer.
+- The engine validates hard requirements during generation. Conflict explanation ignores performance IDs outside the group lineup.
+- No walking-time data in the schema: a stage change is reported with the gap in minutes, not judged against a walking time.
+  Conflict recommendations use the 10-minute default. Schedule generation can supply a walking allowance.
+- A recommendation only looks at the two sets in conflict, not at the rest of the user's plan.
+- `explain_changes` compares with the applied schedule only. Before any option has been applied every set is listed as added.
+  It explains the plan of the member who generates the options, not the other members' plans.
+- The coordinator only sees the tradeoffs of one option, and "better" only means fewer tradeoffs: an adjusted plan can score
+  lower on other measures (time with friends, total preference points).
 - A `max_walking_time` below the configured stage-to-stage walking duration blocks transitions during a festival day.
-- `suggest-schedules` makes up to 4 LLM calls (the parser, its one retry, and one coordinator call per round).
-- Self-correction is one retry. The LLM path is tested with a mocked provider only.
-- Revising a group input and then using "Edit reviewed inputs" removes the revision; the replaced input is not restored.
+- `suggest-schedules` makes up to 4 LLM calls (the parser, its one retry, and one coordinator call per round); the app waits 30 seconds.
+- Self-correction is one retry. The retry is also used when the user really named an artist the festival does not have.
+- The LLM path is tested with a mocked provider only.

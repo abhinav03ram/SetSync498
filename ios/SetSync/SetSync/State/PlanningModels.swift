@@ -28,71 +28,6 @@ struct OptionDetails: Decodable, Sendable {
     var missedMustSees: [String]? = nil
     var metrics: Metrics? = nil
     var members: [Member] = []
-    /// Per-member differences from the comparison plan, keyed by user ID.
-    var changes: [String: OptionChanges] = [:]
-}
-
-/// What an option changes for one member, computed by the server from the stored schedules.
-struct OptionChanges: Decodable, Equatable, Sendable {
-    struct SetChange: Decodable, Equatable, Sendable {
-        let performanceId: String
-        let artistName: String
-        let stageName: String
-        let text: String
-        var reason: String? = nil
-    }
-    struct Window: Decodable, Equatable, Sendable { let text: String }
-    struct Adjusted: Decodable, Equatable, Sendable {
-        let performanceId: String
-        let artistName: String
-        let before: Window
-        let after: Window
-        var reason: String? = nil
-    }
-    struct Replaced: Decodable, Equatable, Sendable { let removed: SetChange; let added: SetChange }
-    struct Rest: Decodable, Equatable, Sendable {
-        let label: String
-        var text: String? = nil
-        var before: Window? = nil
-        var after: Window? = nil
-    }
-    struct Requirement: Decodable, Equatable, Sendable, Identifiable {
-        let type: String
-        let text: String
-        let hard: Bool
-        let previewOnly: Bool
-        var id: String { type + text }
-    }
-
-    let baseline: String
-    let summary: String
-    var added: [SetChange]? = nil
-    var removed: [SetChange]? = nil
-    var replaced: [Replaced]? = nil
-    var adjusted: [Adjusted]? = nil
-    var breaksAdded: [Rest]? = nil
-    var breaksMoved: [Rest]? = nil
-    var breaksRemoved: [Rest]? = nil
-    var requirements: [Requirement]? = nil
-    var scoreBefore: Double? = nil
-    var scoreAfter: Double? = nil
-
-    /// One line per change, in reading order, for the option and explanation screens.
-    var lines: [(symbol: String, text: String)] {
-        func note(_ reason: String?) -> String { reason.flatMap { $0 == "required" ? nil : " — \($0)" } ?? "" }
-        var result: [(String, String)] = []
-        result += (added ?? []).map { ("plus.circle", "Adds \($0.artistName) · \($0.stageName) \($0.text)\(note($0.reason))") }
-        result += (replaced ?? []).map { ("arrow.left.arrow.right", "Replaces \($0.removed.artistName) with \($0.added.artistName) · \($0.added.stageName) \($0.added.text)") }
-        result += (removed ?? []).map { ("minus.circle", "Removes \($0.artistName) · \($0.stageName) \($0.text)\(note($0.reason))") }
-        result += (adjusted ?? []).map { ("clock.arrow.circlepath", "\($0.artistName): \($0.before.text) → \($0.after.text)\(note($0.reason))") }
-        result += (breaksAdded ?? []).map { ("cup.and.saucer", "Adds \($0.label) \($0.text ?? "")") }
-        result += (breaksMoved ?? []).map { ("cup.and.saucer", "Moves \($0.label): \($0.before?.text ?? "") → \($0.after?.text ?? "")") }
-        result += (breaksRemoved ?? []).map { ("cup.and.saucer", "Drops \($0.label) \($0.text ?? "")") }
-        return result
-    }
-    var baselineTitle: String {
-        switch baseline { case "applied_plan": "Compared with the applied group plan"; case "option": "Compared with the earlier option"; default: "First plan for the group" }
-    }
 }
 extension ScheduleOption {
     func displayName(details: OptionDetails) -> String {
@@ -350,7 +285,7 @@ private struct PreviewItem: Decodable {
 }
 extension OptionDetails {
     private enum CodingKeys: String, CodingKey {
-        case items, explanation, summary, label, goal, togetherMinutes, missedMustSees, metrics, members, changes
+        case items, explanation, summary, label, goal, togetherMinutes, missedMustSees, metrics, members
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -362,7 +297,5 @@ extension OptionDetails {
         missedMustSees = try c.decodeIfPresent([String].self, forKey: .missedMustSees)
         metrics = try c.decodeIfPresent(Metrics.self, forKey: .metrics)
         members = try c.decodeIfPresent([Member].self, forKey: .members) ?? []
-        // Older stored options have no change explanations; they still decode.
-        changes = (try? c.decodeIfPresent([String: OptionChanges].self, forKey: .changes)) ?? [:]
     }
 }
