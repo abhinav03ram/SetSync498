@@ -225,7 +225,6 @@ struct MeetupUpdateRequest: Codable, Sendable {
 
 struct NaturalLanguageRequest: Codable, Sendable {
     let text: String
-    var walkingMinutes: Int? = nil
 }
 
 struct ParsedConstraintResponse: Codable, Sendable {
@@ -325,33 +324,6 @@ struct ScheduleCreateRequest: Codable, Sendable {
 
 struct ScheduleGenerationResponse: Codable, Sendable {
     let options: [ScheduleOption]
-    var diagnostics: [ScheduleDiagnostic]? = nil
-}
-
-struct ScheduleDiagnostic: Codable, Equatable, Sendable {
-    let code: String
-    let message: String
-    var userId: String? = nil
-    var performanceId: String? = nil
-}
-
-enum ScheduleObjective: String, Codable, CaseIterable, Sendable {
-    case balanced
-    case maxMustSees = "max_must_sees"
-    case maxTogether = "max_together"
-
-    var title: String {
-        switch self {
-        case .balanced: "Balanced"
-        case .maxMustSees: "Maximize Must Sees"
-        case .maxTogether: "Maximize Togetherness"
-        }
-    }
-}
-
-struct ScheduleGenerationRequest: Encodable, Sendable {
-    let objective: ScheduleObjective?
-    let walkingMinutes: Int
 }
 
 struct ScheduleUpdateRequest: Codable, Sendable {

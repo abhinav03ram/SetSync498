@@ -23,6 +23,11 @@ struct PlanView: View {
     private var agenda: [ScheduleAgendaDay] {
         ScheduleAgendaDay.build(items: store.visibleItems, meetups: store.meetups, groupID: store.selectedGroupID)
     }
+    private var preferencesStaleForOptions: Bool {
+        guard store.optionsGeneratedForGroupID == store.selectedGroupID else { return false }
+        let generatedFingerprint = store.optionsGeneratedForMyPreferencesFingerprint ?? ""
+        return generatedFingerprint != store.myPreferencesFingerprint
+    }
     var body: some View {
         @Bindable var store = store
         Screen {
@@ -31,14 +36,8 @@ struct PlanView: View {
                 EmptyState(symbol: "calendar.badge.plus", title: "Find your festival crew", message: "Create or join a group before building your plan.")
                 PrimaryButton(title: "Go to groups") { store.tab = 2 }
             } else {
-                if store.preferenceConfirmation != nil || store.optionsAreStale {
-                    StatusBanner(
-                        title: "Recommendations out of date",
-                        message: store.preferenceConfirmation != nil || store.preferencesChangedSinceGeneration
-                            ? "You changed your priorities. Regenerate schedule options to reflect your latest preferences."
-                            : "Your planning inputs or group plan changed. Regenerate schedule options to use the latest information.",
-                        symbol: "arrow.clockwise"
-                    )
+                if store.preferenceConfirmation != nil || preferencesStaleForOptions {
+                    StatusBanner(title: "Recommendations out of date", message: "You changed your priorities. Regenerate schedule options to reflect your latest preferences.", symbol: "arrow.clockwise")
                     PrimaryButton(title: "Regenerate options", symbol: "sparkles", enabled: store.writable) { regenerateOptions() }
                 }
                 Picker("Plan scope", selection: $store.scope) { ForEach(PlanScope.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
@@ -163,12 +162,12 @@ struct PlanView: View {
     }
 
     private func regenerateOptions() {
-        Task { if await store.perform({ try await store.generate(objective: store.optionObjective) }) { store.preferenceConfirmation = nil; options = true } }
+        Task { if await store.perform({ try await store.generate() }) { store.preferenceConfirmation = nil; options = true } }
     }
 
     private func compare() {
-        if store.options.isEmpty && store.optionDiagnostics.isEmpty {
-            regenerateOptions()
+        if store.options.isEmpty {
+            Task { if await store.perform({ try await store.generate() }) { store.preferenceConfirmation = nil; options = true } }
         } else {
             options = true
         }

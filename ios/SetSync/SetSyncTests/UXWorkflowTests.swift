@@ -29,38 +29,6 @@ private actor FailingWorkflowRepository: SetSyncRepository {
     }
 }
 
-private actor ScheduleGenerationFixture: SetSyncRepository {
-    nonisolated let isDemo = true
-    private let backing = MockRepository()
-    private var responses: [ScheduleGenerationResponse]
-    private var saved: ScheduleGenerationResponse?
-    private(set) var requestedObjectives: [String] = []
-    private(set) var requestedWalkingMinutes: [Int] = []
-
-    init(responses: [ScheduleGenerationResponse]) {
-        self.responses = responses
-    }
-
-    func setToken(_ token: String?) async { await backing.setToken(token) }
-
-    func execute<T: Decodable & Sendable>(_ request: APIRequest) async throws -> T {
-        let groupPath = "groups/\(DemoFixture.groupID)"
-        if [groupPath + "/schedule-options/generate", groupPath + "/ai/suggest-schedules"].contains(request.path) {
-            if let body = request.body,
-               let json = try JSONSerialization.jsonObject(with: body) as? [String: Any] {
-                if let objective = json["objective"] as? String { requestedObjectives.append(objective) }
-                if let minutes = json["walking_minutes"] as? Int { requestedWalkingMinutes.append(minutes) }
-            }
-            saved = responses.removeFirst()
-        } else if request.path != groupPath + "/schedule-options"
-                    || request.query["include_diagnostics"] != "true" {
-            return try await backing.execute(request)
-        }
-        guard let saved else { return try await backing.execute(request) }
-        return try APIClient.decoder().decode(T.self, from: APIClient.encode(saved))
-    }
-}
-
 final class UXWorkflowTests: XCTestCase {
     @MainActor func testPreferenceConfirmationAppearsAfterSaveAndUndoRestoresUnrated() async throws {
         let store = AppStore(repository: MockRepository()); await store.start()
@@ -163,85 +131,6 @@ final class UXWorkflowTests: XCTestCase {
 }
 
 extension UXWorkflowTests {
-    @MainActor func testGenerationKeepsServerOrderAndReplacesResultsWithFeasibilityDiagnostics() async throws {
-        let first = ScheduleOption(id: "z", groupId: DemoFixture.groupID, scheduleId: nil, optionType: "balanced", score: 5, detailsJson: "{}")
-        let second = ScheduleOption(id: "a", groupId: DemoFixture.groupID, scheduleId: nil, optionType: "max_together", score: 5, detailsJson: "{}")
-        let limitation = ScheduleDiagnostic(code: "no_distinct_alternative", message: "Only this plan meets the confirmed requirements.")
-        let conflict = ScheduleDiagnostic(code: "break_unplaced", message: "Rest needs 30 minutes. Only 20 minutes are available.", userId: DemoFixture.userID)
-        let repository = ScheduleGenerationFixture(responses: [
-            ScheduleGenerationResponse(options: [first, second]),
-            ScheduleGenerationResponse(options: [first], diagnostics: [limitation]),
-            ScheduleGenerationResponse(options: [], diagnostics: [conflict])
-        ])
-        let store = AppStore(repository: repository); await store.start()
-        let active = store.activeSchedule?.id
-        let walk = store.walkingMinutes
-        let defaults = UserDefaults.standard.object(forKey: "walkingMinutes")
-        defer { UserDefaults.standard.set(defaults, forKey: "walkingMinutes") }
-
-        try await store.generate(objective: .maxTogether)
-        XCTAssertEqual(store.options.map(\.id), ["z", "a"])
-        let requestedObjectives = await repository.requestedObjectives
-        XCTAssertEqual(requestedObjectives, ["max_together"])
-        try await store.loadSelection()
-        XCTAssertEqual(store.options.map(\.id), ["z", "a"])
-
-        try await store.generate()
-        XCTAssertEqual(store.options.map(\.id), ["z"])
-        XCTAssertEqual(store.optionDiagnostics, [limitation])
-        store.walkingMinutes = walk == 10 ? 15 : 10
-        XCTAssertTrue(store.optionsAreStale)
-        do {
-            try await store.apply(first)
-            XCTFail("A result with older walking estimates should require regeneration")
-        } catch let error as APIError {
-            XCTAssertEqual(error.code, "409")
-        }
-        store.walkingMinutes = walk
-        XCTAssertFalse(store.optionsAreStale)
-        try await store.saveConstraints([ConstraintCreateRequest(userId: nil, type: "break", parametersJson: "{}")])
-        XCTAssertTrue(store.optionsAreStale)
-
-        try await store.generate(aiText: "Prioritize seeing favorites")
-        XCTAssertFalse(store.optionsAreStale)
-        XCTAssertTrue(store.options.isEmpty)
-        XCTAssertEqual(store.optionDiagnostics, [conflict])
-        XCTAssertEqual(store.activeSchedule?.id, active)
-        try await store.loadSelection()
-        XCTAssertEqual(store.optionDiagnostics, [conflict])
-        let requestedWalkingMinutes = await repository.requestedWalkingMinutes
-        XCTAssertEqual(requestedWalkingMinutes, [walk, walk, walk])
-    }
-
-    func testOptionDecodesRankMetricsMemberTradeoffsAndOvernightRest() throws {
-        let json = #"""
-        {
-          "label":"Balanced alternative",
-          "metrics":{"stage_changes":2,"must_sees_covered":2,"must_sees_total":3},
-          "members":[{"user_id":"me","tradeoffs":["Misses a favorite"]}],
-          "items":[
-            {"item_type":"break","user_id":"me","start_time":"2026-11-14T23:45:00-05:00",
-             "end_time":"2026-11-15T00:15:00-05:00","label":"Dinner","location":"Food court"},
-            {"item_type":"meetup","start_time":"2026-11-15T00:15:00-05:00",
-             "end_time":"2026-11-15T00:30:00-05:00","label":"Meetup at Fountain"}
-          ]
-        }
-        """#
-        let details = try APIClient.decoder().decode(OptionDetails.self, from: Data(json.utf8))
-        let alternative = ScheduleOption(id: "alt", groupId: DemoFixture.groupID, scheduleId: nil, optionType: "alternative",
-                                         score: 5, detailsJson: json)
-        XCTAssertEqual(alternative.displayName(details: details), "Balanced alternative")
-        XCTAssertEqual(details.metrics?.stageChanges, 2)
-        XCTAssertEqual(details.members.first?.tradeoffs, ["Misses a favorite"])
-        let rest = try XCTUnwrap(details.items.first)
-        XCTAssertEqual(rest.userId, "me")
-        XCTAssertEqual(rest.breakDurationMinutes, 30)
-        XCTAssertEqual(rest.breakName, "Dinner")
-        XCTAssertEqual(rest.breakLocation, "Food court")
-        XCTAssertEqual(details.items.last?.breakName, "Meetup at Fountain")
-        XCTAssertNil(details.items.last?.breakDurationMinutes)
-    }
-
     @MainActor func testEditingReviewedInputsRemovesOnlyItsSavedConstraints() async throws {
         let store = AppStore(repository: MockRepository()); await store.start()
         try await store.saveConstraints([ConstraintCreateRequest(userId: store.user?.id, type: "togetherness", parametersJson: "{}")])

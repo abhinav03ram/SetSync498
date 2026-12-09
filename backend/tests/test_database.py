@@ -1,13 +1,13 @@
 import sqlite3
 import pytest
 from backend.database import initialize, transaction
-from backend.seed import seed, uid
+from backend.seed import seed
 
 def test_schema(db_path):
     with transaction(db_path) as db:
         assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        assert names == {'festival_maps', 'personal_schedule_snapshots', 'personal_schedule_revisions', 'group_schedule_revisions', 'meetup_change_proposals', 'meetup_proposal_votes', 'meetup_responses', 'schedules', 'stages', 'artist_preferences', 'schedule_options', 'schedule_option_batches', 'schedule_items', 'meetups', 'spotify_connections', 'spotify_imported_artists', 'performances', 'scheduling_constraints', 'groups', 'festivals', 'group_members', 'invitations', 'users', 'artists'}
+        assert names == {'festival_maps', 'personal_schedule_snapshots', 'personal_schedule_revisions', 'group_schedule_revisions', 'meetup_change_proposals', 'meetup_proposal_votes', 'meetup_responses', 'schedules', 'stages', 'artist_preferences', 'schedule_options', 'schedule_items', 'meetups', 'spotify_connections', 'spotify_imported_artists', 'performances', 'scheduling_constraints', 'groups', 'festivals', 'group_members', 'invitations', 'users', 'artists'}
         with pytest.raises(sqlite3.IntegrityError):
             db.execute("INSERT INTO stages(id,festival_id,name,location) VALUES ('x','missing','stage',NULL)")
 
@@ -43,21 +43,6 @@ def test_seed_sets_demo_festival_timezone(db_path):
     seed(db_path)
     with transaction(db_path) as db:
         assert db.execute("SELECT timezone FROM festivals").fetchone()[0] == "America/Detroit"
-
-
-def test_existing_option_batches_gain_diagnostics(db_path):
-    seed(db_path)
-    with transaction(db_path) as db:
-        db.execute("ALTER TABLE schedule_option_batches DROP COLUMN diagnostics")
-        db.execute("INSERT INTO schedule_option_batches VALUES (?, ?, ?)", (uid(50), "old-digest", "[]"))
-
-    initialize(db_path)
-    initialize(db_path)
-    with transaction(db_path) as db:
-        batch = db.execute("SELECT * FROM schedule_option_batches").fetchone()
-        assert dict(batch) == {"group_id": uid(50), "input_digest": "old-digest", "option_ids": "[]", "diagnostics": "[]"}
-        with pytest.raises(sqlite3.IntegrityError):
-            db.execute("UPDATE schedule_option_batches SET diagnostics='invalid JSON'")
 
 
 def test_existing_schedule_data_survives_history_schema_upgrade(db_path):

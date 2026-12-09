@@ -8,18 +8,14 @@ The LLM is configured from the environment: AI_API_KEY, AI_BASE_URL (default Ope
 """
 import json
 import os
-from datetime import datetime, time, timedelta
+from datetime import datetime, time
 from uuid import UUID, uuid4
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from .models import SchedulingConstraint
-from .schemas import (
-    APIError, ConflictRequest, ConstraintCreateRequest, ExplanationResponse, NaturalLanguageRequest,
-    ParsedConstraintResponse, ScheduleGenerationResponse, ScheduleSuggestionRequest,
-)
+from .schemas import APIError, ConflictRequest, ConstraintCreateRequest, ExplanationResponse, NaturalLanguageRequest, ParsedConstraintResponse, ScheduleGenerationResponse
 from .dependencies import get_db, require_member
-from .scheduling_engine import festival_zone, generate_options_result, load_scheduling_data, normalize_constraint, parse_time
-from .scheduling import publish_generation, read_generation_inputs, scheduling_input_digest
+from .scheduling_engine import festival_zone, generate_schedule_options, load_scheduling_data, parse_time, store_options
 from .ai_explain import explain_conflicts
 
 router = APIRouter(prefix="/api/v1", tags=["ai"], responses={501: {"model": APIError}})
@@ -39,17 +35,8 @@ def parse_request(group_id: UUID, body: NaturalLanguageRequest, user=Depends(req
 
 @router.post("/groups/{group_id}/constraints", response_model=SchedulingConstraint)
 def create_constraint(group_id: UUID, body: ConstraintCreateRequest, user=Depends(require_member), db=Depends(get_db)):
-    try:
-        params = json.loads(body.parameters_json)
-    except ValueError as error:
-        raise HTTPException(422, "Constraint parameters must be valid JSON") from error
-    if not isinstance(params, dict):
-        raise HTTPException(422, "Constraint parameters must be a JSON object")
+    params = json.loads(body.parameters_json)
     validate_constraint(body.type, params)
-    if body.user_id is not None and db.execute(
-        "SELECT 1 FROM group_members WHERE group_id=? AND user_id=?", (str(group_id), str(body.user_id)),
-    ).fetchone() is None:
-        raise HTTPException(422, "Constraint member is not in this group")
     constraint = SchedulingConstraint(id=uuid4(), group_id=group_id, user_id=body.user_id, type=body.type, parameters_json=body.parameters_json)
     row = constraint.model_dump(mode="json")
     db.execute("INSERT INTO scheduling_constraints VALUES (:id, :group_id, :user_id, :type, :parameters_json)", row)
@@ -69,31 +56,18 @@ def delete_constraint(group_id: UUID, constraint_id: UUID, user=Depends(require_
 
 
 @router.post("/groups/{group_id}/ai/suggest-schedules", response_model=ScheduleGenerationResponse)
-def suggest_schedules(group_id: UUID, body: ScheduleSuggestionRequest, user=Depends(require_member), db=Depends(get_db)):
+def suggest_schedules(group_id: UUID, body: NaturalLanguageRequest, user=Depends(require_member), db=Depends(get_db)):
     typed_constraints = parse_text(db, group_id, user["id"], body.text)
-    data = read_generation_inputs(db, group_id)
-    digest = scheduling_input_digest(data)
-    if body.walking_minutes is not None:
-        data["walking_minutes"] = body.walking_minutes
-    result = generate_suggestion(data, typed_constraints)
+    # The engine adds the typed constraints to the saved ones for this run; the typed ones are not saved.
+    options = generate_schedule_options(group_id, typed_constraints, db)
     try:
-        result = negotiate(db, group_id, data, typed_constraints, result)
+        options = negotiate(db, group_id, typed_constraints, options)
     except (HTTPException, LookupError, TypeError, ValueError):
         # Fallback: if the coordinator fails or its answer cannot be used, the first options go out unchanged.
         pass
-    return publish_generation(db, group_id, digest, result)
-
-
-def generate_suggestion(data, constraints):
-    """Add preview-only requirements without changing the group's saved inputs."""
-    extra = [normalize_constraint(constraint) for constraint in constraints]
-    result = generate_options_result({**data, "constraints": [*data["constraints"], *extra]})
-    for option in result.options:
-        if extra:
-            details = json.loads(option.details_json)
-            details["run_constraints"] = extra
-            option.details_json = json.dumps(details)
-    return result
+    # Store the options so one can be applied with POST /schedule-options/{option_id}/apply.
+    store_options(db, options)
+    return ScheduleGenerationResponse(options=options)
 
 
 @router.post("/groups/{group_id}/ai/explain-conflict", response_model=ExplanationResponse)
@@ -176,8 +150,6 @@ def load_lineup(db, group_id):
     zone = festival_zone(data["timezone"])
     artists = {}
     stages = {}
-    if not data["performances"]:
-        raise HTTPException(422, "Add a festival performance before describing scheduling requests.")
     for performance in data["performances"]:
         artists[performance["artist_name"].lower()] = performance["artist_id"]
         stages[performance["stage_name"].lower()] = performance["stage_id"]
@@ -217,11 +189,6 @@ def ground(draft, lineup):
             params[key] = timestamp(lineup, value)
         else:
             params[key] = value
-    if draft["type"] == "break" and "start" in params and "end" in params:
-        start = datetime.fromisoformat(params["start"])
-        end = datetime.fromisoformat(params["end"])
-        if end < start:
-            params["end"] = (end.replace(tzinfo=lineup["zone"]) + timedelta(days=1)).isoformat()
     return params
 
 
@@ -282,14 +249,12 @@ def fewest_tradeoffs(options):
     return min(options, key=lambda option: len(tradeoffs_in(option)))
 
 
-def negotiate(db, group_id, data, constraints, result):
-    """Rerun the same input snapshot with coordinator proposals that improve tradeoffs."""
-    if not result.options:
-        return result
+def negotiate(db, group_id, constraints, options):
+    """Up to MAX_ROUNDS times: the coordinator proposes a constraint and the engine runs again. Returns the options to show."""
     lineup = load_lineup(db, group_id)
     reasons = []
     for round_number in range(MAX_ROUNDS):
-        tradeoffs = tradeoffs_in(fewest_tradeoffs(result.options))
+        tradeoffs = tradeoffs_in(fewest_tradeoffs(options))
         if not tradeoffs:
             break
         lines = []
@@ -299,10 +264,8 @@ def negotiate(db, group_id, data, constraints, result):
         # The constraint belongs to the member whose tradeoff the coordinator picked.
         user_id = tradeoffs[answer["tradeoff"] - 1][0]
         constraints = constraints + build_constraints([answer["draft"]], lineup, user_id)
-        candidate = generate_suggestion(data, constraints)
-        if not candidate.options:
-            break
-        best = fewest_tradeoffs(candidate.options)
+        new_options = generate_schedule_options(group_id, constraints, db)
+        best = fewest_tradeoffs(new_options)
         # Keep the change only if it leaves fewer tradeoffs than before.
         if len(tradeoffs_in(best)) >= len(tradeoffs):
             break
@@ -310,5 +273,5 @@ def negotiate(db, group_id, data, constraints, result):
         details = json.loads(best.details_json)
         details["explanation"] = f"AI adjusted this plan: {' '.join(reasons)} {details['summary']}"
         best.details_json = json.dumps(details)
-        result = candidate
-    return result
+        options = new_options
+    return options

@@ -8,31 +8,10 @@ enum Priority: String, CaseIterable, Identifiable {
 }
 enum PlanScope: String, CaseIterable { case group = "Group", mine = "Mine" }
 struct OptionDetails: Decodable, Sendable {
-    struct Metrics: Decodable, Sendable {
-        let stageChanges: Int?
-        let mustSeesCovered: Int?
-        let mustSeesTotal: Int?
-    }
-
-    struct Member: Decodable, Identifiable, Sendable {
-        let userId: String
-        let tradeoffs: [String]
-        var id: String { userId }
-    }
-
     var items: [ScheduleItem] = []
     var explanation: String? = nil
-    var label: String? = nil
-    var goal: String? = nil
     var togetherMinutes: Int? = nil
     var missedMustSees: [String]? = nil
-    var metrics: Metrics? = nil
-    var members: [Member] = []
-}
-extension ScheduleOption {
-    func displayName(details: OptionDetails) -> String {
-        details.label ?? ScheduleObjective(rawValue: optionType)?.title ?? optionType.replacingOccurrences(of: "_", with: " ").capitalized
-    }
 }
 struct SavedFestival: Codable {
     var savedAt: Date
@@ -154,12 +133,6 @@ struct WalkingReplacement: Identifiable {
 }
 
 extension ScheduleItem {
-    var breakDurationMinutes: Int? {
-        guard itemType == "break", let start = FestivalClock.date(startTime),
-              let end = FestivalClock.date(endTime), end > start else { return nil }
-        return Int(end.timeIntervalSince(start) / 60)
-    }
-
     func attending(from start: String, until end: String, id: String? = nil) -> ScheduleItem {
         ScheduleItem(id: id ?? self.id, scheduleId: scheduleId, performanceId: performanceId,
                      userId: userId, itemType: itemType, startTime: start, endTime: end, isInherited: id == nil ? isInherited : nil)
@@ -269,33 +242,17 @@ private struct PreviewItem: Decodable {
     let itemType: String
     let startTime: String
     let endTime: String
-    let label: String?
-    let breakName: String?
-    let breakLocation: String?
-    let location: String?
-    let marker: MapMarker?
     var item: ScheduleItem {
-        ScheduleItem(
-            id: id ?? "preview-\(performanceId ?? itemType)-\(startTime)-\(endTime)-\(userId ?? "group")",
-            scheduleId: scheduleId ?? "", performanceId: performanceId, userId: userId, itemType: itemType,
-            startTime: startTime, endTime: endTime, breakName: breakName ?? (itemType == "performance" ? nil : label),
-            breakLocation: breakLocation ?? (itemType == "performance" ? nil : location), marker: marker
-        )
+        ScheduleItem(id: id ?? "preview-\(performanceId ?? itemType)-\(startTime)-\(userId ?? "group")", scheduleId: scheduleId ?? "", performanceId: performanceId, userId: userId, itemType: itemType, startTime: startTime, endTime: endTime)
     }
 }
 extension OptionDetails {
-    private enum CodingKeys: String, CodingKey {
-        case items, explanation, summary, label, goal, togetherMinutes, missedMustSees, metrics, members
-    }
+    private enum CodingKeys: String, CodingKey { case items, explanation, summary, togetherMinutes, missedMustSees }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         items = try c.decodeIfPresent([PreviewItem].self, forKey: .items)?.map(\.item) ?? []
         explanation = try c.decodeIfPresent(String.self, forKey: .explanation) ?? c.decodeIfPresent(String.self, forKey: .summary)
-        label = try c.decodeIfPresent(String.self, forKey: .label)
-        goal = try c.decodeIfPresent(String.self, forKey: .goal)
         togetherMinutes = try c.decodeIfPresent(Int.self, forKey: .togetherMinutes)
         missedMustSees = try c.decodeIfPresent([String].self, forKey: .missedMustSees)
-        metrics = try c.decodeIfPresent(Metrics.self, forKey: .metrics)
-        members = try c.decodeIfPresent([Member].self, forKey: .members) ?? []
     }
 }

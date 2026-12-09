@@ -1,8 +1,7 @@
 import json
-from datetime import datetime, timedelta
-
 import httpx
 import pytest
+from fastapi import HTTPException
 from backend import ai
 from backend.ai_explain import explain_changes
 from backend.main import app
@@ -132,95 +131,6 @@ def test_parse_grounds_drafts_then_user_saves_them(client, login, llm):
     assert len(client.get(CONSTRAINTS).json()) == 4
 
 
-def test_confirm_generate_apply_and_regenerate_with_current_inputs(client, login, llm, db_path):
-    login(CREATOR)
-    # A controlled two-set lineup with 40 minutes between stages: 10 walking and 30 resting.
-    with transaction(db_path) as db:
-        db.execute("DELETE FROM artist_preferences WHERE group_id=?", (GROUP,))
-        db.execute("DELETE FROM group_members WHERE group_id=? AND user_id<>?", (GROUP, CREATOR))
-        db.execute("DELETE FROM performances WHERE festival_id=? AND id NOT IN (?,?)", (uid(10), NOVA_SET, ECHO_SET))
-        db.executemany("UPDATE performances SET start_time=?, end_time=? WHERE id=?", [
-            ("2026-11-12T18:00:00+00:00", "2026-11-12T19:00:00+00:00", NOVA_SET),
-            ("2026-11-12T19:40:00+00:00", "2026-11-12T20:40:00+00:00", ECHO_SET),
-        ])
-    prefix = f"/api/v1/groups/{GROUP}"
-    llm.drafts = [
-        {"type": "required_artist", "artist": "Nova"},
-        {"type": "break", "label": "Rest", "start": "14:00", "end": "14:40", "duration_minutes": 30},
-    ]
-    parsed = client.post(PARSE, json={"text": "See Nova and rest for thirty minutes after the set"})
-    assert parsed.status_code == 200, parsed.text
-    assert client.get(CONSTRAINTS).json() == []
-    for draft in parsed.json()["constraints"]:
-        assert client.post(CONSTRAINTS, json=draft).status_code == 200
-
-    def set_echo(priority):
-        assert client.put(f"{prefix}/preferences/{ECHO}", json={"priority": priority}).status_code == 200
-
-    def generate(walking_minutes=10):
-        response = client.post(f"{OPTIONS}/generate", json={
-            "objective": "max_must_sees", "walking_minutes": walking_minutes,
-        })
-        assert response.status_code == 200, response.text
-        return response.json()
-
-    set_echo("must_see")
-    longer_walk = generate(walking_minutes=71)["options"]
-    assert longer_walk
-    for option in longer_walk:
-        detail = json.loads(option["details_json"])
-        assert detail["assumptions"]["walking_minutes_between_stages"] == 71
-        assert ECHO_SET not in detail["assignments"][CREATOR]
-    first = generate()
-    options = first["options"]
-    assert len(options) >= 2
-    assert [option["score"] for option in options] == sorted((option["score"] for option in options), reverse=True)
-    assert options[0]["score"] > options[1]["score"]
-    assert client.get(OPTIONS).json() == options
-    assert client.get(OPTIONS, params={"include_diagnostics": True}).json() == first
-    for option in options:
-        detail = json.loads(option["details_json"])
-        assert NOVA_SET in detail["assignments"][CREATOR]
-        assert any(item["item_type"] == "break" for item in detail["items"])
-    applied = client.post(f"{OPTIONS}/{options[0]['id']}/apply")
-    assert applied.status_code == 200, applied.text
-    schedule_path = f"{prefix}/schedules/{applied.json()['id']}"
-    original = client.get(schedule_path).json()
-    rest, = (item for item in original["items"] if item["item_type"] == "break")
-    assert rest["break_name"] == "Rest"
-    sets = {item["performance_id"]: item for item in original["items"] if item["item_type"] == "performance"}
-    assert set(sets) == {NOVA_SET, ECHO_SET}
-    rest_start, rest_end = (datetime.fromisoformat(rest[key]) for key in ("start_time", "end_time"))
-    nova_end = datetime.fromisoformat(sets[NOVA_SET]["end_time"])
-    echo_start = datetime.fromisoformat(sets[ECHO_SET]["start_time"])
-    assert nova_end <= rest_start < rest_end <= echo_start
-    assert rest_end - rest_start == timedelta(minutes=30)
-    assert max(rest_start - nova_end, echo_start - rest_end) >= timedelta(minutes=10)
-
-    set_echo("skip")
-    assert client.get(OPTIONS).json() == []
-    assert client.post(f"{OPTIONS}/{options[0]['id']}/apply").status_code == 409
-    refreshed = generate()
-    assert ECHO_SET not in json.loads(refreshed["options"][0]["details_json"])["assignments"][CREATOR]
-    assert client.get(schedule_path).json() == original
-
-    assert client.post(CONSTRAINTS, json={
-        "user_id": CREATOR, "type": "excluded_artist", "parameters_json": json.dumps({"artist_id": ECHO}),
-    }).status_code == 200
-    only = generate()
-    assert len(only["options"]) == 1
-    assert any(problem["code"] == "no_distinct_alternative" for problem in only["diagnostics"])
-    assert client.get(OPTIONS, params={"include_diagnostics": True}).json() == only
-
-    assert client.post(CONSTRAINTS, json={
-        "user_id": CREATOR, "type": "excluded_artist", "parameters_json": json.dumps({"artist_id": NOVA}),
-    }).status_code == 200
-    impossible = generate()
-    assert impossible["options"] == []
-    assert any("Nova" in problem["message"] for problem in impossible["diagnostics"])
-    assert client.get(OPTIONS, params={"include_diagnostics": True}).json() == impossible
-    assert client.get(schedule_path).json() == original
-
 def test_parse_unknown_artist_or_nothing_found(client, login, llm):
     login(MEMBER)
     llm.drafts = [{"type": "required_artist", "artist": "Taylor Swift"}]
@@ -232,17 +142,6 @@ def test_parse_unknown_artist_or_nothing_found(client, login, llm):
 
     llm.drafts = []
     assert client.post(PARSE, json={"text": "make it fun"}).status_code == 422
-
-
-def test_parse_break_window_that_ends_after_midnight(client, login, llm):
-    login(MEMBER)
-    llm.drafts = [{"type": "break", "start": "23:30", "end": "01:00", "duration_minutes": 30}]
-    response = client.post(PARSE, json={"text": "Take a half-hour break between 11:30 pm and 1 am"})
-    assert response.status_code == 200, response.text
-    parsed, = response.json()["constraints"]
-    params = json.loads(parsed["parameters_json"])
-    assert params["start"] == "2026-11-12T23:30:00-05:00"
-    assert params["end"] == "2026-11-13T01:00:00-05:00"
 
 
 def test_parser_is_told_the_festivals_names(client, login, llm):
@@ -417,15 +316,15 @@ def test_option_without_a_current_schedule_lists_every_set_as_added(client, logi
     assert "and drops nothing." in balanced["explanation"]
 
 
-def test_required_artist_outranks_an_overlapping_soft_must_see(client, login, db_path):
+def test_required_artist_that_cannot_fit_is_explained_instead_of_options(client, login, db_path):
     login(MEMBER)
-    # Echo is required. Nova is a soft must-see and can be missed.
+    # Echo plays at the same time as Nova, this member's must-see, so the engine cannot give them both.
     client.post(CONSTRAINTS, json=constraint("required_artist", {"artist_id": ECHO}))
-    options = explained_options(db_path)
-    assert options
-    for details in options:
-        assert ECHO_SET in details["assignments"][MEMBER]
-        assert NOVA_SET not in details["assignments"][MEMBER]
+    with pytest.raises(HTTPException) as error:
+        explained_options(db_path)
+    assert error.value.status_code == 422
+    assert "Your request cannot be met" in error.value.detail
+    assert "Echo (Canopy, 09:00-10:00) to see Nova instead" in error.value.detail
 
 
 # ---------------------------------------------------------------- conflict explanation

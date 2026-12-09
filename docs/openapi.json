@@ -2132,23 +2132,6 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/ScheduleGenerationRequest"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "title": "Body"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2204,16 +2187,6 @@
               "type": "string",
               "title": "Group Id"
             }
-          },
-          {
-            "name": "include_diagnostics",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "default": false,
-              "title": "Include Diagnostics"
-            }
           }
         ],
         "responses": {
@@ -2222,17 +2195,10 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/ScheduleOption"
-                      }
-                    },
-                    {
-                      "$ref": "#/components/schemas/ScheduleGenerationResponse"
-                    }
-                  ],
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ScheduleOption"
+                  },
                   "title": "Response List Options Api V1 Groups  Group Id  Schedule Options Get"
                 }
               }
@@ -3240,7 +3206,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ScheduleSuggestionRequest"
+                "$ref": "#/components/schemas/NaturalLanguageRequest"
               }
             }
           }
@@ -4852,13 +4818,6 @@
             },
             "type": "array",
             "title": "Options"
-          },
-          "diagnostics": {
-            "items": {
-              "$ref": "#/components/schemas/ScheduleDiagnostic"
-            },
-            "type": "array",
-            "title": "Diagnostics"
           }
         },
         "additionalProperties": false,
@@ -5351,158 +5310,6 @@
           "y"
         ],
         "title": "MapMarker"
-      },
-      "ScheduleDiagnostic": {
-        "properties": {
-          "code": {
-            "type": "string",
-            "title": "Code"
-          },
-          "message": {
-            "type": "string",
-            "title": "Message"
-          },
-          "user_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "User Id"
-          },
-          "performance_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Performance Id"
-          },
-          "artist_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Artist Id"
-          },
-          "start": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Start"
-          },
-          "end": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "End"
-          },
-          "duration_minutes": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Duration Minutes"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "code",
-          "message"
-        ],
-        "title": "ScheduleDiagnostic"
-      },
-      "ScheduleGenerationRequest": {
-        "properties": {
-          "objective": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "balanced",
-                  "max_must_sees",
-                  "max_together"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Objective"
-          },
-          "walking_minutes": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "maximum": 120.0,
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Walking Minutes"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "title": "ScheduleGenerationRequest"
-      },
-      "ScheduleSuggestionRequest": {
-        "properties": {
-          "text": {
-            "type": "string",
-            "maxLength": 10000,
-            "minLength": 1,
-            "title": "Text"
-          },
-          "walking_minutes": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "maximum": 120.0,
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Walking Minutes"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "text"
-        ],
-        "title": "ScheduleSuggestionRequest"
       }
     },
     "securitySchemes": {

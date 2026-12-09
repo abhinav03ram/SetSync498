@@ -538,9 +538,7 @@ actor MockRepository: SetSyncRepository {
                 let options = try DemoFixture.options(group: group)
                 tables["options"] = options; return ["options": options]
             }
-            let options = rows("options", "group_id", group)
-            if r.query["include_diagnostics"] == "true" { return ["options": options] }
-            return options
+            return rows("options", "group_id", group)
         case "constraints":
             if r.method == "DELETE", parts.count == 4 { tables["constraints"]?.removeAll { $0["id"] as? String == parts[3] }; return NSNull() }
             if r.method == "POST" { var row = body; row["id"] = id; row["group_id"] = group; tables["constraints", default: []].append(row); return row }

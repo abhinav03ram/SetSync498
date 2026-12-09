@@ -4,6 +4,7 @@ explain_conflicts: why chosen sets conflict, and a set to see instead (route POS
 explain_changes:   what a generated schedule option changes for a member (called from the generate route in scheduling.py).
 """
 import json
+from fastapi import HTTPException
 from .scheduling_engine import festival_zone, load_scheduling_data, load_slots, minutes_between, suggest_replacements
 
 
@@ -71,6 +72,15 @@ def member_plan(details, user_id):
             return member
 
 
+def check_required_artists(details, plan, user_id):
+    """422 with the engine's reasons if an artist this member required is missing from their plan."""
+    for constraint in details["constraints_applied"]:
+        if constraint["user_id"] == user_id and constraint["type"] == "required_artist":
+            if constraint["parameters"]["artist_id"] in plan["missed_must_see_artist_ids"]:
+                reasons = "; ".join(plan["tradeoffs"])
+                raise HTTPException(422, f"Your request cannot be met: {reasons}.")
+
+
 def explain_changes(db, group_id, user_id, options):
     """Give each option an `explanation`: the engine's summary, then the sets this member gains and loses."""
     data = load_scheduling_data(db, group_id)
@@ -82,6 +92,8 @@ def explain_changes(db, group_id, user_id, options):
     for option in options:
         details = json.loads(option.details_json)
         plan = member_plan(details, user_id)
+        # An option that leaves out an artist the member asked for is not shown; the request fails with the reason.
+        check_required_artists(details, plan, user_id)
         added = [labels[set_id] for set_id in plan["performance_ids"] if set_id not in current]
         dropped = [labels[set_id] for set_id in current if set_id not in plan["performance_ids"]]
         added_text = ", ".join(added) or "nothing"
