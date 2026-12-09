@@ -1,7 +1,7 @@
 """Explanations built from the group's data, without the LLM.
 
-explain_conflicts: why chosen sets conflict, and a set to see instead (route POST /ai/explain-conflict).
-explain_changes:   what a generated schedule option changes for a member (called from the generate route in scheduling.py).
+explain_conflicts:      why chosen sets conflict, and a set to see instead (route POST /ai/explain-conflict).
+check_required_artists: why a member's request cannot be met, raised instead of returning options (called from refine in ai.py).
 """
 import json
 from fastapi import HTTPException
@@ -52,53 +52,22 @@ def explain_conflicts(db, group_id, user_id, performance_ids):
     return "\n".join(lines)
 
 
-# ---------------------------------------------------------------- what a generated option changes
-
-def current_set_ids(db, group_id, user_id):
-    """Return the effective plan used by the member, including an empty snapshot."""
-    from .scheduling import active_schedule, personal_items
-
-    schedule = active_schedule(db, group_id)
-    if schedule is None:
-        return []
-    return [str(item.performance_id) for item in personal_items(db, schedule["id"], user_id)
-            if item.item_type == "performance"]
-
+# ---------------------------------------------------------------- a request the plan cannot meet
 
 def member_plan(details, user_id):
-    """The engine's entry for this member in one option: their sets, the must-sees they miss and its trade-off notes."""
+    """The engine's entry for this member in one option: the must-sees they miss and its trade-off notes."""
     for member in details["members"]:
         if member["user_id"] == user_id:
             return member
 
 
-def check_required_artists(details, plan, user_id):
-    """422 with the engine's reasons if an artist this member required is missing from their plan."""
-    for constraint in details["constraints_applied"]:
-        if constraint["user_id"] == user_id and constraint["type"] == "required_artist":
-            if constraint["parameters"]["artist_id"] in plan["missed_must_see_artist_ids"]:
-                reasons = "; ".join(plan["tradeoffs"])
-                raise HTTPException(422, f"Your request cannot be met: {reasons}.")
-
-
-def explain_changes(db, group_id, user_id, options):
-    """Give each option an `explanation`: the engine's summary, then the sets this member gains and loses."""
-    data = load_scheduling_data(db, group_id)
-    zone = festival_zone(data["timezone"])
-    labels = {}
-    for slot in load_slots(data["performances"], zone):
-        labels[slot.id] = slot.label()
-    current = current_set_ids(db, group_id, user_id)
+def check_required_artists(options, user_id):
+    """422 with the engine's reasons if an option leaves out an artist this member required."""
     for option in options:
         details = json.loads(option.details_json)
         plan = member_plan(details, user_id)
-        # An option that leaves out an artist the member asked for is not shown; the request fails with the reason.
-        check_required_artists(details, plan, user_id)
-        added = [labels[set_id] for set_id in plan["performance_ids"] if set_id not in current]
-        dropped = [labels[set_id] for set_id in current if set_id not in plan["performance_ids"]]
-        added_text = ", ".join(added) or "nothing"
-        dropped_text = ", ".join(dropped) or "nothing"
-        # The app shows `explanation` under "Why this plan?"; without it, it shows the engine's summary.
-        details["explanation"] = f"{details['summary']} Compared with your current schedule, this plan adds {added_text} and drops {dropped_text}."
-        option.details_json = json.dumps(details)
-    return options
+        for constraint in details["constraints_applied"]:
+            if constraint["user_id"] == user_id and constraint["type"] == "required_artist":
+                if constraint["parameters"]["artist_id"] in plan["missed_must_see_artist_ids"]:
+                    reasons = "; ".join(plan["tradeoffs"])
+                    raise HTTPException(422, f"Your request cannot be met: {reasons}.")

@@ -2,7 +2,7 @@
 
 Read top to bottom: the six routes, the constraint check, the parser (request text -> constraints),
 then the coordinator (it proposes a constraint and the engine builds the options again).
-The explanations (conflicts, what an option changes) use no LLM and live in ai_explain.py.
+The conflict explanation and the check of a request that cannot be met use no LLM and live in ai_explain.py.
 
 The LLM is configured from the environment: AI_API_KEY, AI_BASE_URL (default OpenAI), AI_MODEL (default gpt-6-luna).
 """
@@ -16,7 +16,7 @@ from .models import SchedulingConstraint
 from .schemas import APIError, ConflictRequest, ConstraintCreateRequest, ExplanationResponse, NaturalLanguageRequest, ParsedConstraintResponse, ScheduleGenerationResponse
 from .dependencies import get_db, require_member
 from .scheduling_engine import festival_zone, generate_schedule_options, load_scheduling_data, parse_time, store_options
-from .ai_explain import explain_conflicts
+from .ai_explain import check_required_artists, explain_conflicts
 
 router = APIRouter(prefix="/api/v1", tags=["ai"], responses={501: {"model": APIError}})
 
@@ -60,11 +60,7 @@ def suggest_schedules(group_id: UUID, body: NaturalLanguageRequest, user=Depends
     typed_constraints = parse_text(db, group_id, user["id"], body.text)
     # The engine adds the typed constraints to the saved ones for this run; the typed ones are not saved.
     options = generate_schedule_options(group_id, typed_constraints, db)
-    try:
-        options = negotiate(db, group_id, typed_constraints, options)
-    except (HTTPException, LookupError, TypeError, ValueError):
-        # Fallback: if the coordinator fails or its answer cannot be used, the first options go out unchanged.
-        pass
+    options = refine(db, group_id, user["id"], typed_constraints, options)
     # Store the options so one can be applied with POST /schedule-options/{option_id}/apply.
     store_options(db, options)
     return ScheduleGenerationResponse(options=options)
@@ -229,7 +225,7 @@ MAX_ROUNDS = 2
 
 COORDINATOR_PROMPT = """You coordinate a festival group's schedule.
 You get the numbered tradeoffs the current plan makes. Pick one that a new constraint can remove.
-Reply with JSON only: {"tradeoff": <number>, "draft": {...}, "reason": "<one sentence for the group>"}.
+Reply with JSON only: {"tradeoff": <number>, "draft": {...}, "reason": "<one sentence telling the group what this changes>"}.
 The draft is a constraint for the member who has that tradeoff. It has "type", one of:
 max_walking_time ("max_minutes": 0 keeps them at one stage, so they never arrive late),
 required_artist ("artist": an artist they must not miss), excluded_artist ("artist": an artist they will not sit through)."""
@@ -246,6 +242,7 @@ def tradeoffs_in(option):
 
 
 def fewest_tradeoffs(options):
+    """The option that leaves the fewest wishes unmet, i.e. satisfies the most constraints."""
     return min(options, key=lambda option: len(tradeoffs_in(option)))
 
 
@@ -274,4 +271,16 @@ def negotiate(db, group_id, constraints, options):
         details["explanation"] = f"AI adjusted this plan: {' '.join(reasons)} {details['summary']}"
         best.details_json = json.dumps(details)
         options = new_options
+    return options
+
+
+def refine(db, group_id, user_id, constraints, options):
+    """What both generate routes do with the engine's options: the coordinator loop, then the check of the member's request."""
+    try:
+        options = negotiate(db, group_id, constraints, options)
+    except (HTTPException, LookupError, TypeError, ValueError):
+        # Fallback: if the coordinator fails or its answer cannot be used, the first options go out unchanged.
+        pass
+    # An option that leaves out an artist the member required is not shown; the request fails with the reason.
+    check_required_artists(options, user_id)
     return options

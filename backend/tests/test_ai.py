@@ -1,14 +1,11 @@
 import json
 import httpx
 import pytest
-from fastapi import HTTPException
 from backend import ai
-from backend.ai_explain import explain_changes
 from backend.main import app
 from backend.dependencies import current_user
 from backend.database import transaction
 from backend.seed import seed, uid
-from backend.scheduling_engine import generate_schedule_options
 
 GROUP = uid(50)
 CREATOR, MEMBER, OUTSIDER = uid(1), uid(2), uid(99)
@@ -283,48 +280,33 @@ def test_coordinator_failure_still_returns_the_options(client, login, llm, monke
         assert "explanation" not in details
 
 
-# ---------------------------------------------------------------- what a generated option changes
+# ---------------------------------------------------------------- confirmed constraints -> options the LLM refines
 
-def explained_options(db_path):
-    """What Agent 4's generate route returns once it calls explain_changes: options for the saved constraints, explained."""
-    with transaction(db_path) as db:
-        options = generate_schedule_options(GROUP, db=db)
-        options = explain_changes(db, GROUP, MEMBER, options)
-    return [json.loads(option.details_json) for option in options]
-
-
-def test_option_explains_what_changes_on_my_schedule(client, login, db_path):
-    # The organizer applies the first option, so this member's schedule is Nova, Lumen, Kestrel, Mira Sol.
+def test_generate_lets_the_coordinator_refine_the_options(client, login, llm):
     login(CREATOR)
-    first = client.post(f"{OPTIONS}/generate").json()["options"][0]
-    assert client.post(f"{OPTIONS}/{first['id']}/apply").status_code == 200
+    # No text is parsed here: the member already confirmed and saved their constraints, so the only
+    # LLM call is the coordinator's. It removes the one tradeoff of the best plan (late to Vale).
+    llm.replies = [
+        {"tradeoff": 1, "draft": {"type": "max_walking_time", "max_minutes": 0}, "reason": "Staying at one stage means nobody is late."},
+    ]
+    response = client.post(f"{OPTIONS}/generate")
+    assert response.status_code == 200
+    assert llm.sent[0][1]["content"] == f"Tradeoff 1: {LATE_TO_VALE}"
 
-    # The member confirms a new constraint; the options generated next say what they change for this member.
-    login(MEMBER)
-    client.post(CONSTRAINTS, json=constraint("excluded_artist", {"artist_id": KESTREL}))
-    balanced, together = explained_options(db_path)
-    assert balanced["explanation"].startswith(balanced["summary"])
-    assert "this plan adds nothing and drops Kestrel (Grove, 11:00-12:00)." in balanced["explanation"]
-    assert "adds Vale (Canopy, 10:00-11:00), Harbor (Canopy, 11:00-12:00)" in together["explanation"]
-    assert "drops Lumen (Grove, 10:00-11:00), Kestrel (Grove, 11:00-12:00)." in together["explanation"]
-
-
-def test_option_without_a_current_schedule_lists_every_set_as_added(client, login, db_path):
-    login(MEMBER)
-    balanced = explained_options(db_path)[0]
-    assert "adds Nova (Grove, 09:00-10:00), Lumen (Grove, 10:00-11:00)" in balanced["explanation"]
-    assert "and drops nothing." in balanced["explanation"]
+    # The LLM's reason explains the change, on the plan the engine built again.
+    adjusted = [details for details in details_of(response) if "explanation" in details]
+    assert len(adjusted) == 1
+    assert adjusted[0]["explanation"] == f"AI adjusted this plan: Staying at one stage means nobody is late. {adjusted[0]['summary']}"
 
 
-def test_required_artist_that_cannot_fit_is_explained_instead_of_options(client, login, db_path):
+def test_required_artist_that_cannot_fit_is_explained_instead_of_options(client, login):
     login(MEMBER)
     # Echo plays at the same time as Nova, this member's must-see, so the engine cannot give them both.
     client.post(CONSTRAINTS, json=constraint("required_artist", {"artist_id": ECHO}))
-    with pytest.raises(HTTPException) as error:
-        explained_options(db_path)
-    assert error.value.status_code == 422
-    assert "Your request cannot be met" in error.value.detail
-    assert "Echo (Canopy, 09:00-10:00) to see Nova instead" in error.value.detail
+    response = client.post(f"{OPTIONS}/generate")
+    assert response.status_code == 422
+    assert "Your request cannot be met" in response.json()["message"]
+    assert "Echo (Canopy, 09:00-10:00) to see Nova instead" in response.json()["message"]
 
 
 # ---------------------------------------------------------------- conflict explanation
