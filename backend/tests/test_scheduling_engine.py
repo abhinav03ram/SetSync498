@@ -203,6 +203,17 @@ def test_identical_strategies_collapse():
     assert "Only one option" in only["summary"]  # fewer than two options: the summary explains why
 
 
+def test_alternative_option_when_strategies_agree():
+    # One member, two sets at the same time, liked equally: both schedules are feasible, so both are offered.
+    festival = [perf("p1", "nova", "grove", "14:00", "15:00"), perf("p2", "echo", "canopy", "14:00", "15:00")]
+    options = engine.generate_options(data(festival, prefs({A: {"nova": "interested", "echo": "interested"}}), [A]))
+    assert [o.option_type for o in options] == ["balanced", "alternative"]
+    assert [d["assignments"][A] for d in details(options).values()] == [["p2"], ["p1"]]
+    # The alternative never gives up a must-see, so here there is still only one option.
+    options = engine.generate_options(data(festival, prefs({A: {"nova": "must_see", "echo": "interested"}}), [A]))
+    assert [o.option_type for o in options] == ["balanced"]
+
+
 def test_equal_scores_rank_fewer_stage_changes_first():
     festival = [perf("p1", "nova", "grove", "14:00", "15:00"), perf("p2", "echo", "canopy", "15:30", "16:30"),
                 perf("p3", "lumen", "grove", "15:30", "16:30")]
