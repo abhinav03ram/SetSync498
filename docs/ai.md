@@ -33,6 +33,7 @@ Errors: 403 not a member, 422 unknown constraint type / missing parameter / unkn
 | `break` | `{"start", "end", "duration_minutes", "label"}` | `start`, `end`, `duration_minutes` |
 | `time_window` | `{"start", "end"}` | none |
 | `togetherness` | `{}` | none |
+| `objective` | `{"strategy"}`: `balanced`, `max_must_sees` or `max_together`; the engine plans with that strategy only | `strategy` |
 | `max_walking_time` | `{"max_minutes"}` (absent = walk as little as possible) | none |
 | `meetup` | `{"location", "time"}` | `location`, `time` |
 
@@ -82,12 +83,12 @@ The options are stored with `store_options` so one can be applied through `POST 
 `refine` does three things:
 
 **1. The coordinator loop (`negotiate`).** The LLM improves the options, in a second role (`COORDINATOR_PROMPT`).
-The engine already lists each member's tradeoffs in an option ("Arrives 10 min late to Vale ..."): each one is something
+The engine already lists each member's tradeoffs in an option ("Misses must-see Nova ... to see Echo instead"): each one is something
 a member wanted that the plan does not give them. Up to `MAX_ROUNDS` (2) times:
 
 1. Take the option with the fewest tradeoffs. If it has none, stop.
 2. Send its tradeoffs to the coordinator as numbered lines. It answers
-   `{"tradeoff": 1, "draft": {"type": "max_walking_time", "max_minutes": 0}}`.
+   `{"tradeoff": 1, "draft": {"type": "excluded_artist", "artist": "Echo"}}`.
 3. The draft is grounded and checked like a parsed one (`build_constraints`) and belongs to the member who has that tradeoff.
 4. The engine runs again with that constraint added. The new options are kept only if their best one has fewer tradeoffs
    than before. Otherwise the loop stops and the earlier options stay.
@@ -95,7 +96,7 @@ a member wanted that the plan does not give them. Up to `MAX_ROUNDS` (2) times:
 The coordinator only proposes constraints; every schedule is built by the engine.
 
 **2. The explainer (`explain`).** A third role (`EXPLAINER_PROMPT`) gets one line per option, e.g.
-"Plan 1: Balanced: 3 of 3 must-sees covered, ... Constraints: excluded_artist. Tradeoffs: Arrives 10 min late to Vale ...",
+"Plan 1: Balanced: 3 of 3 must-sees covered, ... Constraints: excluded_artist. Tradeoffs: Misses must-see Nova (Grove, 09:00-10:00) to see Echo instead ...",
 and answers `{"explanations": ["...", "..."]}`: one or two sentences per option on what the constraints changed and what
 the plan gives up. Each is stored after the engine's summary as the option's `explanation`, which the app shows under
 "Why this plan?". The summary is kept because it says when only one option exists.
@@ -111,8 +112,9 @@ The member can delete or change that constraint and generate again.
 
 Repeating the flow refines the schedule: saved constraints add up, and the coordinator works on each new set of options.
 
-On the demo data: the organizer arrives 10 min late to Vale in the Balanced option. With `max_walking_time` 0 for them the
-engine returns a plan with no tradeoffs and 0 stage changes instead of 1.
+On the MVP demo data (`seed_mvp_demo.py`): in the best option Morgan misses two must-sees, each because it plays during
+another of their must-sees. With `excluded_artist` for one of those artists the engine returns a plan with one tradeoff
+instead of two. The engine never plans a late arrival, so the tradeoffs left for the coordinator are clashes like these.
 
 ## AI techniques, and where each one is in `ai.py`
 
@@ -134,7 +136,7 @@ The lineup is turned into Agent 4's `Slot` objects (`load_slots`: sorted by star
 
 Then a recommendation for each choice the user has (keep the first set, or keep the second). `recommend` asks Agent 4's
 `suggest_replacements` for the sets that play during the dropped set and fit next to the kept one, ranked by the user's own
-preferences, and takes the first one the user reaches on time and has not marked skip:
+preferences, and takes the first one the user has not marked skip (the engine only offers sets the user reaches on time):
 "To keep Nova, you could swap Vale for Lumen (Grove, 10:00-11:00)." The suggestion can be the same artist's other set,
 i.e. an alternative time. When no set qualifies it says so: "If you keep Vale, no other set fits in place of Nova."
 

@@ -67,7 +67,7 @@ def test_three_distinct_strategies():
     assert together["metrics"]["shared_ratio"] == 1.0
     assert plans["max_must_sees"]["metrics"]["must_sees_covered"] == 2
     assert plans["max_must_sees"]["assignments"][C][0] == "p2"
-    assert plans["balanced"]["assignments"][A] == ["p1", "p4"]  # nobody is planned into a set they marked skip
+    assert plans["balanced"]["assignments"][A] == ["p1"]  # not Lumen (marked skip), not Vale (no time to walk there)
     assert any("Misses must-see Echo" in t for t in member(together, C)["tradeoffs"])
     assert any("marked skip" in t for t in member(together, A)["tradeoffs"])
 
@@ -128,15 +128,31 @@ def test_no_member_double_booked():
             assert engine.detect_conflicts(mine, walking_minutes=0) == []
 
 
-def test_walking_makes_member_late():
+def test_a_set_is_only_planned_when_the_walk_fits():
     festival = [perf("p1", "nova", "grove", "14:00", "15:00"), perf("p2", "echo", "canopy", "15:00", "16:00")]
     table = prefs({A: {"nova": "must_see", "echo": "must_see"}})
+    # Echo starts the minute Nova ends and Canopy is a 10-minute walk, so only one of the two is planned.
     d = details(engine.generate_options(data(festival, table, [A])))["balanced"]
+    assert d["assignments"][A] == ["p1"]
+    assert any("Misses must-see Echo" in t for t in member(d, A)["tradeoffs"])
+    # With no walk between the stages both fit, and nobody arrives late.
+    d = details(engine.generate_options(data(festival, table, [A], walking_minutes=0)))["balanced"]
     assert d["assignments"][A] == ["p1", "p2"]
-    echo = next(i for i in d["items"] if i["performance_id"] == "p2")
-    assert echo["start_time"] == "2026-11-12T15:10:00+00:00"
-    assert any("Arrives 10 min late" in t for t in member(d, A)["tradeoffs"])
-    assert member(d, A)["score"] == pytest.approx(3 + 3 * 50 / 60, abs=0.01)
+    assert member(d, A)["tradeoffs"] == []
+
+
+def test_objective_plans_with_the_selected_strategy_only():
+    together = [{"user_id": None, "type": "objective", "parameters": {"strategy": "max_together"}}]
+    options = engine.generate_options(split_data(constraints=together))
+    # The selected strategy and the next best schedule of the same strategy, still ranked by score.
+    assert sorted(o.option_type for o in options) == ["alternative", "max_together"]
+    assert [o.score for o in options] == sorted((o.score for o in options), reverse=True)
+    for d in details(options).values():
+        assert len({tuple(ids) for ids in d["assignments"].values()}) == 1  # one shared path
+    # An unknown strategy is ignored with a note.
+    unknown = [{"user_id": None, "type": "objective", "parameters": {"strategy": "fastest"}}]
+    d = details(engine.generate_options(split_data(constraints=unknown)))["balanced"]
+    assert any("objective" in note for note in d["feasibility"]["notes"])
 
 
 def test_long_walk_or_walking_limit_prevents_stage_change():
@@ -255,7 +271,7 @@ def test_suggest_replacements():
     assert [s["performance_id"] for s in suggestions] == ["p1"]  # Kestrel would overlap Lumen
     assert suggestions[0]["priority"] == "interested" and suggestions[0]["points"] == 1.0
     free_time = engine.suggest_replacements(data(festival, table, [A, B, C, D]), C, ["p2"], limit=5)
-    assert free_time[0]["performance_id"] == "p3" and "late" in free_time[0]["reason"]
+    assert [s["performance_id"] for s in free_time] == ["p4"]  # Vale is on Echo's stage; Lumen would need a walk
     with pytest.raises(ValueError):
         engine.suggest_replacements(data(festival, table, [A]), "nobody", [])
 

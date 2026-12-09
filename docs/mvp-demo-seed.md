@@ -101,17 +101,19 @@ All unlisted artists are marked Skip for that member. An artist's rating applies
 | C · Electronic and house | Dom Dolla, Disclosure, FISHER, Fred again.. | John Summit, Martin Garrix, Swedish House Mafia, Calvin Harris |
 | D · Mixed | Dom Dolla, SZA, FISHER, The Weeknd, Fred again.. | Tate McRae, Dua Lipa, John Summit, Disclosure, Doja Cat, Post Malone, Travis Scott, Calvin Harris, Olivia Rodrigo, Billie Eilish |
 
-Must-see is a scored priority. The engine uses +3 for Must-see, +1 for Interested and −2 for Skip, scaled by attendance fraction. An explicit `required_artist` also raises the artist's priority in the optimizer. The AI-facing generation flow separately checks explicit requirements for the requesting member and can reject the result with HTTP 422.
+Must-see is a scored priority. The engine uses +3 for Must-see, +1 for Interested and −2 for Skip. A set on another stage is only planned when the walk fits before it starts. An explicit `required_artist` also raises the artist's priority in the optimizer. The AI-facing generation flow separately checks explicit requirements for the requesting member and can reject the result with HTTP 422.
 
 ## Demonstrate the Trello cards
 
 ### #25 · Optimization Algorithm #1
 
-Open Unity Crew as A and choose **Plan → Generate options**. Compare Balanced and Max Together. Balanced splits the crew among the three simultaneous Saturday 14:00 sets and covers more must-sees. Max Together uses a shared path, so a member can attend a set they marked Skip. Open **Why this plan? → All option details** to show the preference points, coverage and stage changes.
+Open Unity Crew as A and choose **Plan → Generate options**. The baseline returns Max Must-Sees, Balanced and Max Together. Compare Balanced and Max Together. Balanced splits the crew among the three simultaneous Saturday 14:00 sets and covers more must-sees. Max Together uses a shared path, so a member can attend a set they marked Skip. Open **Why this plan? → All option details** to show the preference points, coverage and stage changes.
 
 ### #26 · Optimization Algorithm #2
 
 As A, change Travis Scott from Skip to Must-see, then regenerate. In the validated Balanced option, A switches from Coldplay to Travis Scott for Sunday's 19:15 slot. Restore the original preference before filming the later scenarios. The engine ranks distinct assignments by preference score, then by fewer stage changes when scores tie. Duplicate strategies are listed in `same_as`.
+
+For the selected objective, open **Planning inputs**, pick **Stay together** under **Objective** and choose **Save objective for the group**, then regenerate. The engine plans with that strategy only: the options are Max Together and an Alternative built with the same strategy. Delete the saved input before filming the later scenarios.
 
 The controlled fixture below demonstrates the stage-change tie-break between equal-scoring paths.
 
@@ -119,7 +121,7 @@ The controlled fixture below demonstrates the stage-change tie-break between equ
 
 As A, use the plan editor to preview Saturday's Tate McRae and Hozier as full sets. In the review screen choose **Explain this conflict**. The sets leave zero minutes to cross from Main to Horizon. The backend recommends keeping Tate McRae and swapping Hozier for Sabrina Carpenter on Main. Preview this pair on its own to keep the explanation focused.
 
-For a cross-stage transfer that works with the backend's 10-minute walk, compare Tate McRae → Dom Dolla. Glass Animals → Hozier is a same-stage handoff with zero gap and no walk. The iOS personal timing warning defaults to 15 minutes, so set the app's walking allowance to 10 minutes if comparing its warnings with backend output. The Weeknd and Fred again.. overlap for 90 minutes. D's Saturday SZA and FISHER sets overlap for 50 minutes.
+The explanation uses the app's walking allowance, 15 minutes by default. Tate McRae → Dom Dolla leaves 10 minutes: it is a walking conflict at 15 minutes and no conflict once the allowance is set to 10. Glass Animals → Hozier is a same-stage handoff with zero gap and no walk. The Weeknd and Fred again.. overlap for 90 minutes. D's Saturday SZA and FISHER sets overlap for 50 minutes.
 
 ### #28 · Combine AI + Optimization
 
@@ -129,13 +131,13 @@ As A, open **Describe a request**, select **Only me**, and enter:
 
 Choose **Interpret request**, review the parsed break, then **Generate options**. You can also enter the same text under **Planning inputs → AI recommendations → Suggest schedules**. The review flow saves its input, while Suggest schedules uses the parsed input for that generation.
 
-The isolated run used the actual Suggest schedules handler with mocked provider responses. Before coordination, B's Balanced agenda went from Arctic Monkeys to Billie Eilish and arrived at 15:10, 10 minutes into Billie's Sunday set. The mock coordinator targeted B with `max_walking_time` set to 0, which kept B at one stage. The engine regenerated and accepted the change because the fewest-tradeoffs option went from four entries to three. Open **Why this plan?** to show the resulting explanation and use **All option details** to check which member and constraint the coordinator selected.
+The isolated run used the actual Suggest schedules handler with mocked provider responses. Before coordination, the fewest-tradeoffs option (Max Must-Sees) listed three entries: A's dinner break and D's two missed must-sees, Fred again.. (it plays during The Weeknd) and SZA (it plays during FISHER). The mock coordinator targeted D with `excluded_artist` for Fred again... The engine regenerated and accepted the change because the fewest-tradeoffs option went from three entries to two. A second mocked proposal, `togetherness`, removed nothing and was dropped. Open **Why this plan?** to show the resulting explanation and use **All option details** to check which member and constraint the coordinator selected.
 
 To demonstrate the explicit infeasibility response, sign in as D, use **Only me**, and enter:
 
 > I must attend both The Weeknd and Fred again.. on Saturday. Treat both as required.
 
-Check that the interpretation contains two `required_artist` inputs. The two full sets occupy the same 19:30–21:00 window. The isolated AI attendance check returned HTTP 422 and identified the missed set. Remove saved demo inputs after trying the review flow so they do not carry into the next shot.
+Check that the interpretation contains two `required_artist` inputs. The two full sets occupy the same 19:30–21:00 window. The isolated AI attendance check returned HTTP 422 and named the missed set, Fred again... Remove saved demo inputs after trying the review flow so they do not carry into the next shot.
 
 ### #30 · Rest & Pacing Optimization
 
@@ -145,26 +147,27 @@ For D, start from the original preferences and enter:
 
 > I need an uninterrupted 30-minute dinner break between 5:20 PM and 5:50 PM.
 
-D's Balanced path has exactly 30 minutes from Dua Lipa on Main to FISHER on Pulse. Reserving 10 minutes for walking leaves 20 minutes for rest. The backend timing validator reported a 10-minute walking shortfall when a break occupied the whole gap. The optimizer left the break unplaced and reported it in D's trade-offs. Inspect the break item and member trade-offs to distinguish this result from a placed break.
+D's Balanced path has exactly 30 minutes from Dua Lipa on Main to FISHER on Pulse. Reserving 10 minutes for walking leaves 20 minutes for rest. The optimizer leaves the break unplaced and lists “No room for dinner break between 17:20 and 17:50” in D's trade-offs. The AI-facing generation flow then returns HTTP 422 with that sentence in place of options, so the app shows the conflict.
 
 ## Validated results
 
-These metrics came from the optimizer against a temporary SQLite database with four test accounts. Each baseline option passed the application option-item validator and the per-member timing checks. The baseline returned the same strategy and score pairs across all 24 possible account-ID orderings.
+These metrics came from the optimizer against a temporary SQLite database with four test accounts. Each baseline option passed the application option-item validator and the per-member timing checks. The baseline returned the same strategy and score pairs across all 24 possible account-ID orderings. The numbers use the backend's default 10-minute walk.
 
 | Scenario and option | Preference points | Must-sees | Shared visits | Fairness | Stage changes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Baseline · Balanced (also Max Must-Sees) | 73.85 | 15/17 | 60.0% | 0.992 | 12 |
+| Baseline · Max Must-Sees | 74.00 | 15/17 | 57.5% | 1.000 | 10 |
+| Baseline · Balanced | 73.00 | 15/17 | 61.5% | 0.950 | 12 |
 | Baseline · Max Together | 2.00 | 8/17 | 100% | 0.000 | 28 |
-| A changes Travis Scott to Must-see · Balanced | 75.85 | 16/18 | 55.0% | 0.992 | 10 |
-| A requests dinner, before coordination · Balanced | 73.85 | 15/17 | 60.0% | 0.992 | 12 |
-| A requests dinner, after mocked coordination · Balanced | 74.00 | 15/17 | 57.5% | 1.000 | 10 |
-| D requests 17:20–17:50 dinner · Balanced, break unplaced | 73.85 | 15/17 | 60.0% | 0.992 | 12 |
+| A changes Travis Scott to Must-see · Balanced | 75.00 | 16/18 | 56.4% | 0.950 | 10 |
+| A requests dinner, before coordination · Max Must-Sees | 74.00 | 15/17 | 57.5% | 1.000 | 10 |
+| A requests dinner, after mocked coordination · Max Must-Sees | 74.00 | 15/16 | 57.5% | 1.000 | 10 |
+| D requests 17:20–17:50 dinner · Balanced from the engine alone, break unplaced | 73.00 | 15/17 | 61.5% | 0.950 | 12 |
 
-Shared visits are the share of member visits with at least one friend present. Fairness is the lowest member satisfaction relative to their solo preference score. Baseline Balanced member preference scores for A through D were 18.00, 19.85, 20.00 and 16.00.
+Shared visits are the share of member visits with at least one friend present. Fairness is the lowest member satisfaction relative to their solo preference score. Baseline Balanced member preference scores for A through D were 18.00, 19.00, 20.00 and 16.00.
 
 Database checks verified 30 performances, 25 artists, 3 stages, 100 preferences and valid foreign keys. Every set lasted 60–90 minutes within one Chicago festival day. No stage had overlapping sets. A repeat seed preserved a renamed group and a deleted preference. A missing account and a forced late-insert failure both left an empty demo fixture unchanged.
 
-The full backend suite reported 162 passes and three failures. All three failures also reproduced before these demo files were added. Two tests expect seven sets in the legacy seed, which now supplies eight. The third Spotify test expects keyword parameters from a call that supplies them positionally.
+The full backend suite reported 168 passes and three failures. All three failures also reproduced before these demo files were added. Two tests expect seven sets in the legacy seed, which now supplies eight. The third Spotify test expects keyword parameters from a call that supplies them positionally.
 
 ### Controlled stage-change fixture
 
@@ -201,8 +204,8 @@ for option in generate_options(fixture):
 ## Limits of the current implementation
 
 - A live AI provider was not exercised. Only the parser, coordinator and explainer provider replies were mocked. The handlers grounded the inputs and ran the existing optimizer and attendance check. A live provider may choose different trade-offs. Conflict explanations for selected sets run directly from backend data without a provider.
-- The engine supports arriving late after walking when at least half the set remains. The demonstrated late-arrival path is Sunday Arctic Monkeys → Billie Eilish. The optimizer does not search early departures to resolve overlapping advertised sets.
-- The engine's feasibility flag can remain true with an unplaced break. In the walking scenario, review the actual break rows and the “No room for dinner” trade-off. The mutually required headliners instead demonstrate rejection by the AI-facing required-attendance check.
+- The engine never plans a late arrival: a set on another stage is only planned when the walk fits before it starts. The optimizer does not search early departures to resolve overlapping advertised sets.
+- The engine's feasibility flag can remain true with an unplaced break. The AI-facing generation flow rejects that result, and the mutually required headliners, with HTTP 422.
 - Natural-language clock times are grounded on the first day in the lineup. Use the Saturday requests above.
 - The fixture checks were performed against the backend. The iOS actions are recording instructions based on the current UI.
 

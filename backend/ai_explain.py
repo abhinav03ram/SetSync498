@@ -15,8 +15,8 @@ def recommend(data, user_id, kept, dropped, labels):
     # The engine lists the sets that play during `dropped` and fit next to `kept`, best-liked first.
     options = suggest_replacements(data, user_id, [kept.id, dropped.id], drop_performance_id=dropped.id)
     for option in options:
-        # A set the user would reach late, or one they marked skip, does not resolve the conflict.
-        if option["late_minutes"] == 0 and option["priority"] != "skip":
+        # A set they marked skip does not resolve the conflict.
+        if option["priority"] != "skip":
             label = labels[option["performance_id"]]
             return f"To keep {kept.artist_name}, you could swap {dropped.artist_name} for {label}."
     return f"If you keep {kept.artist_name}, no other set fits in place of {dropped.artist_name}."

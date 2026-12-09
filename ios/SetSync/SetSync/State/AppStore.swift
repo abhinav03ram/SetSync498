@@ -67,8 +67,8 @@ final class AppStore {
     var canEditGroupSchedule: Bool { isOrganizer && !offline && activeSchedule?.items != nil }
     /// The shared agenda as the organizer edits it.
     var groupItems: [ScheduleItem] { activeSchedule?.items ?? [] }
-    /// What the group is actually doing: sets nobody attends drop out, personal additions join.
-    var groupAgenda: [ScheduleItem] { activeSchedule?.attendance ?? groupItems }
+    /// The group view shows the shared agenda as it is: a member's personal changes never alter it.
+    var groupAgenda: [ScheduleItem] { groupItems }
     var visibleItems: [ScheduleItem] { (scope == .mine ? personalItems : groupAgenda).sorted { FestivalClock.before($0.startTime, $1.startTime) } }
     var days: [String] { Array(Set(performances.map { FestivalClock.dayKey($0.startTime) })).sorted() }
     var hasSavedCopy: Bool { FileManager.default.fileExists(atPath: cacheURL.path) }
