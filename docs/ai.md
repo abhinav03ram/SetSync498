@@ -70,8 +70,8 @@ Two routes generate options, and both hand the engine's options to `refine` in `
   ```python
   from .ai import refine
   ...
-      options = generate_schedule_options(str(group_id), db=db)
-      options = refine(db, group_id, user["id"], [], options)   # added
+      options = generate_schedule_options(str(group_id), db=db, walking_minutes=walking_minutes)
+      options = refine(db, group_id, [], options, walking_minutes)   # added
       store_options(db, options)
   ```
 
