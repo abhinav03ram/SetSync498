@@ -2,8 +2,9 @@
 
 Two code files, plus `backend/tests/test_ai.py`:
 
-- `backend/ai.py`: the routes, the constraint types, and the two LLM roles: the parser (request text → constraints)
-  and the coordinator (it proposes a constraint and the engine builds the options again).
+- `backend/ai.py`: the routes, the constraint types, and the three LLM roles: the parser (request text → constraints),
+  the coordinator (it proposes a constraint and the engine builds the options again) and the explainer (it writes each
+  option's explanation).
 - `backend/ai_explain.py`: the explanations built from the group's data without the LLM: conflicts between chosen sets
   (`explain_conflicts`) and a request the plan cannot meet (`check_required_artists`).
 
@@ -78,7 +79,7 @@ Two routes generate options, and both hand the engine's options to `refine` in `
 
 The options are stored with `store_options` so one can be applied through `POST /schedule-options/{option_id}/apply`.
 
-`refine` does two things:
+`refine` does three things:
 
 **1. The coordinator loop (`negotiate`).** The LLM improves the options, in a second role (`COORDINATOR_PROMPT`).
 The engine already lists each member's tradeoffs in an option ("Arrives 10 min late to Vale ..."): each one is something
@@ -86,16 +87,21 @@ a member wanted that the plan does not give them. Up to `MAX_ROUNDS` (2) times:
 
 1. Take the option with the fewest tradeoffs. If it has none, stop.
 2. Send its tradeoffs to the coordinator as numbered lines. It answers
-   `{"tradeoff": 1, "draft": {"type": "max_walking_time", "max_minutes": 0}, "reason": "..."}`.
+   `{"tradeoff": 1, "draft": {"type": "max_walking_time", "max_minutes": 0}}`.
 3. The draft is grounded and checked like a parsed one (`build_constraints`) and belongs to the member who has that tradeoff.
 4. The engine runs again with that constraint added. The new options are kept only if their best one has fewer tradeoffs
-   than before; its `explanation` is then "AI adjusted this plan: ", the coordinator's reason, and the engine's summary,
-   which the app shows under "Why this plan?". Otherwise the loop stops and the earlier options stay.
+   than before. Otherwise the loop stops and the earlier options stay.
 
-The coordinator only proposes constraints; every schedule is built by the engine. If its call fails or its answer cannot
-be used, the first options are returned unchanged.
+The coordinator only proposes constraints; every schedule is built by the engine.
 
-**2. The check of the member's request (`check_required_artists` in `ai_explain.py`).** If an artist the member required
+**2. The explainer (`explain`).** A third role (`EXPLAINER_PROMPT`) gets one line per option, e.g.
+"Plan 1: Balanced: 3 of 3 must-sees covered, ... Constraints: excluded_artist. Tradeoffs: Arrives 10 min late to Vale ...",
+and answers `{"explanations": ["...", "..."]}`: one or two sentences per option on what the constraints changed and what
+the plan gives up. Each is stored as the option's `explanation`, which the app shows under "Why this plan?".
+
+If an LLM call in step 1 or 2 fails or its answer cannot be used, the options are returned as they are at that point.
+
+**3. The check of the member's request (`check_required_artists` in `ai_explain.py`).** If an artist the member required
 (`required_artist`) is missing from their plan in an option, no options are returned: it raises 422 with the engine's own
 reasons, e.g. "Your request cannot be met: Misses must-see Echo (Canopy, 09:00-10:00) to see Nova instead."
 The member can delete or change that constraint and generate again.
@@ -111,9 +117,9 @@ engine returns a plan with no tradeoffs and 0 stage changes instead of 1.
 |---|---|---|
 | Context engineering (retrieval from the database into the prompt) | `parse_text`: `artists`, `stages`, `message` | The LLM sees the festival's real names. |
 | Self-correction | `parse_text`: the `try` / `except` | A rejected answer goes back to the LLM with the reason, once. |
-| Multi-agent (two roles) | `ask_llm(prompt, text)` with `PARSER_PROMPT` or `COORDINATOR_PROMPT` | One call function, two jobs. |
+| Multi-agent (three roles) | `ask_llm(prompt, text)` with `PARSER_PROMPT`, `COORDINATOR_PROMPT` or `EXPLAINER_PROMPT` | One call function, three jobs. |
 | Iterative loop with the engine as the tool | `negotiate` | The coordinator proposes a constraint, the engine runs again, the result is kept only if it has fewer tradeoffs. |
-| Fallback | `refine`: the `try` / `except` | A failed coordinator does not fail the request. |
+| Fallback | `refine`: the `try` / `except` | A failed coordinator or explainer does not fail the request. |
 
 ## Conflict explanation (`explain_conflicts` in `ai_explain.py`)
 
@@ -131,6 +137,9 @@ i.e. an alternative time. When no set qualifies it says so: "If you keep Vale, n
 
 "No conflicts found" when the sets neither overlap nor change stage.
 
+In the app, "Explain this conflict" is on the fix sheet for the saved plan and on the "Review changes" screen, so a
+selection with an overlap is explained before it is saved (an overlap cannot be saved).
+
 ## Limitations
 
 - Multi-day festivals: a clock time always means the first day with sets.
@@ -143,8 +152,8 @@ i.e. an alternative time. When no set qualifies it says so: "If you keep Vale, n
 - The coordinator only sees the tradeoffs of one option, and "better" only means fewer tradeoffs: an adjusted plan can score
   lower on other measures (time with friends, total preference points).
 - The engine walks 10 minutes between stages, so a `max_walking_time` below 10 keeps a member at one stage.
-- `suggest-schedules` makes up to 4 LLM calls (the parser, its one retry, and one coordinator call per round) and the
-  generate route up to 2 (the coordinator's); the app waits 30 seconds.
+- `suggest-schedules` makes up to 5 LLM calls (the parser, its one retry, one coordinator call per round, the explainer)
+  and the generate route up to 3 (the coordinator's and the explainer's); the app waits 30 seconds.
 - Self-correction is one retry. The retry is also used when the user really named an artist the festival does not have.
 - The automated tests use a fake chat API. The parser and the coordinator loop were also run by hand against the real
   provider (OpenAI, default model) on 2026-12-07 with the demo data: each LLM call took 1-2 s, a `suggest-schedules`

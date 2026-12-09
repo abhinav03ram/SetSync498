@@ -321,6 +321,7 @@ struct PersonalPlanReviewView: View {
     @State private var saved = false
     @State private var stale = false
     @State private var walkingWarning: String?
+    @State private var explanation: String?
     private var isGroup: Bool { groupScheduleID != nil }
     private var review: PersonalPlanReview {
         PersonalPlanReview(original: original, proposed: proposed, performances: store.performances, walkingMinutes: walkingMinutes)
@@ -348,6 +349,12 @@ struct PersonalPlanReviewView: View {
                     StatusBanner(title: issue.overlap ? "Overlapping events" : "Not enough walking time",
                                  message: timingMessage(issue), symbol: "exclamationmark.triangle")
                 }
+                // The selected sets do not have to be saved first: the server explains the conflict and recommends an alternative.
+                if let explanation { Card { Eyebrow("Explanation"); Text(explanation) } }
+                Button("Explain this conflict") {
+                    let ids = issues.flatMap { [$0.first.performanceId, $0.second.performanceId] }.compactMap { $0 }
+                    Task { await store.perform { let result: ExplanationResponse = try await store.repository.execute(try .write(store.groupPath + "/ai/explain-conflict", ConflictRequest(performanceIds: ids))); explanation = result.explanation } }
+                }.disabled(!store.writable)
             }
             if let walkingWarning {
                 StatusBanner(title: "Walking time warning", message: walkingWarning, symbol: "exclamationmark.triangle")

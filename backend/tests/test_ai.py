@@ -223,7 +223,8 @@ def test_coordinator_proposes_a_constraint_and_the_engine_runs_again(client, log
     # coordinator is asked, and it answers with a constraint for that member.
     llm.replies = [
         {"drafts": []},
-        {"tradeoff": 1, "draft": {"type": "max_walking_time", "max_minutes": 0}, "reason": "Staying at one stage means nobody is late."},
+        {"tradeoff": 1, "draft": {"type": "max_walking_time", "max_minutes": 0}},
+        {"explanations": ["Nobody arrives late now."]},
     ]
     response = client.post(SUGGEST, json={"text": "plan our day"})
     assert response.status_code == 200
@@ -234,15 +235,13 @@ def test_coordinator_proposes_a_constraint_and_the_engine_runs_again(client, log
     assert message["content"] == f"Tradeoff 1: {LATE_TO_VALE}"
 
     # The engine ran again with that constraint, owned by the member who had the tradeoff.
-    adjusted = [details for details in details_of(response) if "explanation" in details]
-    assert len(adjusted) == 1
-    plan = adjusted[0]
-    assert {"user_id": CREATOR, "type": "max_walking_time", "parameters": {"max_minutes": 0}} in plan["constraints_applied"]
-    # The new plan has no tradeoffs left, and its explanation carries the coordinator's reason.
-    assert all(member["tradeoffs"] == [] for member in plan["members"])
-    assert plan["explanation"] == f"AI adjusted this plan: Staying at one stage means nobody is late. {plan['summary']}"
-    # With nothing left to fix, the loop stops without asking the coordinator again.
-    assert len(llm.sent) == 2
+    plans = details_of(response)
+    for plan in plans:
+        assert {"user_id": CREATOR, "type": "max_walking_time", "parameters": {"max_minutes": 0}} in plan["constraints_applied"]
+    # One of the new plans has no tradeoffs left, so the loop stops without asking the coordinator again.
+    assert any(all(member["tradeoffs"] == [] for member in plan["members"]) for plan in plans)
+    # The third call is the explainer's.
+    assert len(llm.sent) == 3
 
 
 def test_adjustment_that_does_not_help_is_dropped(client, login, llm):
@@ -250,14 +249,14 @@ def test_adjustment_that_does_not_help_is_dropped(client, login, llm):
     # Asking for more time together does not remove the late arrival, so the first options are kept.
     llm.replies = [
         {"drafts": []},
-        {"tradeoff": 1, "draft": {"type": "togetherness"}, "reason": "Stay together."},
+        {"tradeoff": 1, "draft": {"type": "togetherness"}},
+        {"explanations": []},
     ]
     response = client.post(SUGGEST, json={"text": "plan our day"})
     assert response.status_code == 200
     for details in details_of(response):
         assert details["constraints_applied"] == []
-        assert "explanation" not in details
-    assert len(llm.sent) == 2
+    assert len(llm.sent) == 3
 
 
 def test_coordinator_failure_still_returns_the_options(client, login, llm, monkeypatch):
@@ -284,19 +283,36 @@ def test_coordinator_failure_still_returns_the_options(client, login, llm, monke
 
 def test_generate_lets_the_coordinator_refine_the_options(client, login, llm):
     login(CREATOR)
-    # No text is parsed here: the member already confirmed and saved their constraints, so the only
+    # No text is parsed here: the member already confirmed and saved their constraints, so the first
     # LLM call is the coordinator's. It removes the one tradeoff of the best plan (late to Vale).
     llm.replies = [
-        {"tradeoff": 1, "draft": {"type": "max_walking_time", "max_minutes": 0}, "reason": "Staying at one stage means nobody is late."},
+        {"tradeoff": 1, "draft": {"type": "max_walking_time", "max_minutes": 0}},
+        {"explanations": ["Nobody arrives late now."]},
     ]
     response = client.post(f"{OPTIONS}/generate")
     assert response.status_code == 200
     assert llm.sent[0][1]["content"] == f"Tradeoff 1: {LATE_TO_VALE}"
+    for plan in details_of(response):
+        assert {"user_id": CREATOR, "type": "max_walking_time", "parameters": {"max_minutes": 0}} in plan["constraints_applied"]
 
-    # The LLM's reason explains the change, on the plan the engine built again.
-    adjusted = [details for details in details_of(response) if "explanation" in details]
-    assert len(adjusted) == 1
-    assert adjusted[0]["explanation"] == f"AI adjusted this plan: Staying at one stage means nobody is late. {adjusted[0]['summary']}"
+
+def test_the_llm_explains_every_option(client, login, llm):
+    login(CREATOR)
+    # The coordinator's constraint does not help, so the engine's two options stay. Then the explainer answers.
+    llm.replies = [
+        {"tradeoff": 1, "draft": {"type": "togetherness"}},
+        {"explanations": ["Balanced covers every must-see.", "This one keeps the group together."]},
+    ]
+    balanced, together = details_of(client.post(f"{OPTIONS}/generate"))
+
+    # The explainer is a third role: its own prompt, and each plan's summary, constraints and tradeoffs.
+    system, message = llm.sent[1]
+    assert system["content"] == ai.EXPLAINER_PROMPT
+    plan_1 = message["content"].splitlines()[0]
+    assert plan_1 == f"Plan 1: {balanced['summary']} Constraints: none. Tradeoffs: {LATE_TO_VALE}."
+    # The app shows `explanation` under "Why this plan?".
+    assert balanced["explanation"] == "Balanced covers every must-see."
+    assert together["explanation"] == "This one keeps the group together."
 
 
 def test_required_artist_that_cannot_fit_is_explained_instead_of_options(client, login):
