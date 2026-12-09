@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from .dependencies import get_db, require_creator, require_member
 from .schemas import *
 from .festival_maps import current_map_id, validate_marker
+from .ai_explain import explain_changes
 from .scheduling_engine import (  # noqa: F401  (re-exported for Agent 5)
     DEFAULT_WALK_MINUTES,
     ITEM_TYPES,
@@ -173,6 +174,7 @@ def update_schedule(group_id: UUID, schedule_id: UUID, body: ScheduleUpdateReque
 def generate(group_id: UUID, user=Depends(require_member), db=Depends(get_db)):
     load_group(db, group_id)
     options = generate_schedule_options(str(group_id), db=db)
+    options = explain_changes(db, group_id, user["id"], options)
     store_options(db, options)
     return ScheduleGenerationResponse(options=options)
 
