@@ -1,7 +1,7 @@
-"""AI module: the routes, the constraint types, and the two LLM roles.
+"""AI module: the routes, the constraint types, and the three LLM roles.
 
 Read top to bottom: the six routes, the constraint check, the parser (request text -> constraints),
-then the coordinator (it proposes a constraint and the engine builds the options again).
+the coordinator (it proposes a constraint and the engine builds the options again), then the explainer.
 The conflict explanation and the check of a request that cannot be met use no LLM and live in ai_explain.py.
 
 The LLM is configured from the environment: AI_API_KEY, AI_BASE_URL (default OpenAI), AI_MODEL (default gpt-6-luna).
@@ -225,7 +225,7 @@ MAX_ROUNDS = 2
 
 COORDINATOR_PROMPT = """You coordinate a festival group's schedule.
 You get the numbered tradeoffs the current plan makes. Pick one that a new constraint can remove.
-Reply with JSON only: {"tradeoff": <number>, "draft": {...}, "reason": "<one sentence telling the group what this changes>"}.
+Reply with JSON only: {"tradeoff": <number>, "draft": {...}}.
 The draft is a constraint for the member who has that tradeoff. It has "type", one of:
 max_walking_time ("max_minutes": 0 keeps them at one stage, so they never arrive late),
 required_artist ("artist": an artist they must not miss), excluded_artist ("artist": an artist they will not sit through)."""
@@ -249,7 +249,6 @@ def fewest_tradeoffs(options):
 def negotiate(db, group_id, constraints, options):
     """Up to MAX_ROUNDS times: the coordinator proposes a constraint and the engine runs again. Returns the options to show."""
     lineup = load_lineup(db, group_id)
-    reasons = []
     for round_number in range(MAX_ROUNDS):
         tradeoffs = tradeoffs_in(fewest_tradeoffs(options))
         if not tradeoffs:
@@ -266,20 +265,39 @@ def negotiate(db, group_id, constraints, options):
         # Keep the change only if it leaves fewer tradeoffs than before.
         if len(tradeoffs_in(best)) >= len(tradeoffs):
             break
-        reasons.append(answer["reason"])
-        details = json.loads(best.details_json)
-        details["explanation"] = f"AI adjusted this plan: {' '.join(reasons)} {details['summary']}"
-        best.details_json = json.dumps(details)
         options = new_options
     return options
 
 
+EXPLAINER_PROMPT = """You explain a festival group's schedule options to the group.
+Each numbered plan has the engine's summary, the constraints it was built with, and the tradeoffs it makes.
+Reply with JSON only: {"explanations": ["<one or two sentences on what the constraints changed in plan 1 and what it gives up>", ...]},
+one per plan, in order."""
+
+
+def explain(options):
+    """The LLM writes each option's `explanation`, which the app shows under "Why this plan?"."""
+    lines = []
+    for number, option in enumerate(options, start=1):
+        details = json.loads(option.details_json)
+        constraints = ", ".join(constraint["type"] for constraint in details["constraints_applied"]) or "none"
+        tradeoffs = "; ".join(text for user_id, text in tradeoffs_in(option)) or "none"
+        lines.append(f"Plan {number}: {details['summary']} Constraints: {constraints}. Tradeoffs: {tradeoffs}.")
+    answer = ask_llm(EXPLAINER_PROMPT, "\n".join(lines))
+    for option, explanation in zip(options, answer["explanations"]):
+        details = json.loads(option.details_json)
+        details["explanation"] = explanation
+        option.details_json = json.dumps(details)
+    return options
+
+
 def refine(db, group_id, user_id, constraints, options):
-    """What both generate routes do with the engine's options: the coordinator loop, then the check of the member's request."""
+    """What both generate routes do with the engine's options: the coordinator loop, the explainer, then the check of the member's request."""
     try:
         options = negotiate(db, group_id, constraints, options)
+        options = explain(options)
     except (HTTPException, LookupError, TypeError, ValueError):
-        # Fallback: if the coordinator fails or its answer cannot be used, the first options go out unchanged.
+        # Fallback: if an LLM call fails or its answer cannot be used, the options go out as they are at that point.
         pass
     # An option that leaves out an artist the member required is not shown; the request fails with the reason.
     check_required_artists(options, user_id)
