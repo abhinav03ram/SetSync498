@@ -637,6 +637,7 @@ def generate_options(data: dict) -> list[ScheduleOption]:
     optional artist_name/stage_name), preferences (user_id, artist_id, priority),
     constraints ({user_id, type, parameters}), optional walking_minutes, optional timezone (the
     festival's IANA zone, used for clock times in tradeoff text; default UTC). Other keys are ignored.
+    Options come back ranked by score, highest first; equal scores put fewer stage changes first.
     Returns fewer than three options when strategies coincide, and [] when there is nothing to plan.
     """
     ctx = build_context(data)
@@ -658,6 +659,10 @@ def generate_options(data: dict) -> list[ScheduleOption]:
             continue
         signatures[signature] = details
         kept.append((key, details, score))
+    # Rank by preference score, highest first; equal scores put fewer stage changes first.
+    kept.sort(key=lambda option: (-option[2], option[1]["metrics"]["stage_changes"]))
+    if len(kept) == 1:
+        kept[0][1]["summary"] += " Only one option: the other strategies did not produce a different feasible schedule."
     group_id = UUID(str(data["group_id"]))
     return [
         ScheduleOption(id=uuid4(), group_id=group_id, schedule_id=None, option_type=key, score=score, details_json=json.dumps(details))
