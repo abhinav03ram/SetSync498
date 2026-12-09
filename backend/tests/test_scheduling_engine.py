@@ -57,7 +57,8 @@ def split_data(**extra):
 
 def test_three_distinct_strategies():
     options = engine.generate_options(split_data())
-    assert [o.option_type for o in options] == ["balanced", "max_must_sees", "max_together"]
+    assert sorted(o.option_type for o in options) == ["balanced", "max_must_sees", "max_together"]
+    assert [o.score for o in options] == sorted((o.score for o in options), reverse=True)  # ranked by preference score
     plans = details(options)
     assignments = [json.dumps(d["assignments"], sort_keys=True) for d in plans.values()]
     assert len(set(assignments)) == 3
@@ -197,7 +198,17 @@ def test_identical_strategies_collapse():
     festival = [perf("p1", "nova", "grove", "14:00", "15:00")]
     options = engine.generate_options(data(festival, prefs({A: {"nova": "must_see"}}), [A]))
     assert [o.option_type for o in options] == ["balanced"]
-    assert json.loads(options[0].details_json)["same_as"] == ["max_must_sees", "max_together"]
+    only = json.loads(options[0].details_json)
+    assert only["same_as"] == ["max_must_sees", "max_together"]
+    assert "Only one option" in only["summary"]  # fewer than two options: the summary explains why
+
+
+def test_equal_scores_rank_fewer_stage_changes_first():
+    festival = [perf("p1", "nova", "grove", "14:00", "15:00"), perf("p2", "echo", "canopy", "15:30", "16:30"),
+                perf("p3", "lumen", "grove", "15:30", "16:30")]
+    options = engine.generate_options(data(festival, prefs({B: {"echo": "must_see"}}), [A, B]))
+    ranked = [(o.option_type, o.score, json.loads(o.details_json)["metrics"]["stage_changes"]) for o in options]
+    assert ranked == [("max_must_sees", 3.0, 0), ("balanced", 3.0, 2)]
 
 
 def test_nothing_to_plan():

@@ -43,7 +43,7 @@ Breaks may contain a marker with `map_id`, `x` and `y`. A new or moved marker us
 
 Scores per member per set: `must_see=+3`, `interested=+1`, unrated `0`, `skip=-2`, scaled by the share of the set actually seen.
 
-Strategies (returned in this order, duplicates removed, so 0–3 options):
+Strategies (duplicates removed, so 0–3 options; returned ranked by score, highest first, and equal scores put fewer stage changes first):
 
 | option_type | Idea |
 |---|---|
