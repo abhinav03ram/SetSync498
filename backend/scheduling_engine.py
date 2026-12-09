@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone, tzinfo
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -45,11 +45,12 @@ MAX_ROUNDS = 4                 # best-response rounds for the coordinated strate
 EPSILON = 1e-9
 
 STRATEGY_ORDER = ("balanced", "max_must_sees", "max_together")
-STRATEGY_LABELS = {"balanced": "Balanced", "max_must_sees": "Max must-sees", "max_together": "Max togetherness"}
+STRATEGY_LABELS = {"balanced": "Balanced", "max_must_sees": "Max must-sees", "max_together": "Max togetherness", "alternative": "Alternative"}
 STRATEGY_GOALS = {
     "balanced": "Everyone mostly sees what they like, and friends stay together when it costs little.",
     "max_must_sees": "Cover as many must-sees as possible, even if the group splits up.",
     "max_together": "The whole group follows one shared path through the day.",
+    "alternative": "The next best schedule: it leaves out one set of the only other option.",
 }
 ITEM_TYPES = ("performance", "break", "meetup")
 
@@ -630,6 +631,27 @@ def describe(ctx: Context, key: str, plans: dict) -> tuple[dict, float]:
 
 # ---------------------------------------------------------------- public API
 
+def rank(option):
+    """Sort key: preference score, highest first; equal scores put fewer stage changes first."""
+    key, details, score = option
+    return (-score, details["metrics"]["stage_changes"])
+
+
+def alternative(ctx: Context, only: dict) -> list:
+    """A second option when every strategy gives the same schedule: plan again without one of its sets."""
+    found = []
+    for skipped in only["selected_performance_ids"]:
+        fewer = replace(ctx, slots=[s for s in ctx.slots if s.id != skipped])
+        raw = raw_strategies(fewer)["balanced"]
+        plans = {m.user_id: finalize(ctx, m, raw[m.user_id]) for m in ctx.members}
+        details, score = describe(ctx, "alternative", plans)
+        # Keep it only if somebody still sees a set, nothing clashes, and no must-see is lost.
+        if (details["selected_performance_ids"] and details["feasibility"]["feasible"]
+                and details["metrics"]["must_sees_covered"] >= only["metrics"]["must_sees_covered"]):
+            found.append(("alternative", details, score))
+    return sorted(found, key=rank)[:1]
+
+
 def generate_options(data: dict) -> list[ScheduleOption]:
     """Agent 5 contract: compute up to three distinct, feasible options. Does not store them.
 
@@ -638,7 +660,8 @@ def generate_options(data: dict) -> list[ScheduleOption]:
     constraints ({user_id, type, parameters}), optional walking_minutes, optional timezone (the
     festival's IANA zone, used for clock times in tradeoff text; default UTC). Other keys are ignored.
     Options come back ranked by score, highest first; equal scores put fewer stage changes first.
-    Returns fewer than three options when strategies coincide, and [] when there is nothing to plan.
+    When every strategy gives the same schedule, an `alternative` option is added if another feasible
+    schedule exists. Returns [] when there is nothing to plan.
     """
     ctx = build_context(data)
     if not ctx.members or not ctx.slots:
@@ -659,10 +682,11 @@ def generate_options(data: dict) -> list[ScheduleOption]:
             continue
         signatures[signature] = details
         kept.append((key, details, score))
-    # Rank by preference score, highest first; equal scores put fewer stage changes first.
-    kept.sort(key=lambda option: (-option[2], option[1]["metrics"]["stage_changes"]))
     if len(kept) == 1:
-        kept[0][1]["summary"] += " Only one option: the other strategies did not produce a different feasible schedule."
+        kept += alternative(ctx, kept[0][1])
+    kept.sort(key=rank)
+    if len(kept) == 1:
+        kept[0][1]["summary"] += " Only one option: no other feasible schedule was found."
     group_id = UUID(str(data["group_id"]))
     return [
         ScheduleOption(id=uuid4(), group_id=group_id, schedule_id=None, option_type=key, score=score, details_json=json.dumps(details))

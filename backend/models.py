@@ -125,7 +125,7 @@ class ScheduleOption(Model):
     id: UUID
     group_id: UUID
     schedule_id: UUID | None = None
-    option_type: str # balanced, max_must_sees, max_together (duplicates are dropped)
+    option_type: str # balanced, max_must_sees, max_together (duplicates are dropped), or alternative
     score: float
     details_json: str
 
