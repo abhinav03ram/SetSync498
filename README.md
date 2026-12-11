@@ -12,6 +12,8 @@
 
 SetSync is a native iOS festival planner that helps friends build shared and personal schedules around their favorite artists, set times, stage walks, and breaks.
 
+[Final presentation slides](https://docs.google.com/presentation/d/1Rw-PVQQVDBweUSanBe2Q36ncSoa9DD4nDyin1NeP2h4/edit?usp=sharing)
+
 ## Quick Start
 
 The **SetSync Demo** scheme runs a fictional festival on an iPhone simulator without a backend or API keys. Use macOS with Xcode and the iOS 18 SDK or newer.
