@@ -1,15 +1,41 @@
-# SetSync498
+# SetSync
 
-EECS 498 AI App Development — native SwiftUI festival planner foundation.
+EECS 498-002 — Fall 2026, University of Michigan
 
-```sh
-cp .env.example .env
-# Set SETSYNC_TOKEN_SECRET to a random value of at least 32 characters.
-./scripts/setup_backend.sh --seed
-./scripts/run_backend.sh
-./scripts/test_backend.sh
-```
+[🎥 Video (pending)](#project-video) · [📖 Wiki](https://github.com/abhinav03ram/SetSync498/wiki) · [📋 Agile](https://trello.com/b/ifV0Sxkp/setsync498)
 
-Python 3.12 required. API docs: http://127.0.0.1:8000/docs. Feature endpoints intentionally return 501. Seed lineup is fictional. Open `ios/SetSync/SetSync.xcodeproj` for the mock-first SwiftUI app.
+## Elevator Pitch
 
-See [setup](docs/setup.md), [architecture](docs/architecture.md), [API contract](docs/api-contract.md), [database schema](docs/database-schema.md), [agent ownership](docs/agent-ownership.md), and [integration checklist](docs/integration-checklist.md). Backend routers and tests are separated by owner; shared contracts are centralized. The original prototype and 13 acceptance criteria are not yet available.
+SetSync helps festival-goers coordinate with friends, balance competing artist preferences, and build feasible shared and individual schedules. It combines schedule optimization with natural-language planning requests, conflict explanations, meetup coordination, and offline access.
+
+<!-- Final elevator-pitch graphic pending. -->
+
+## Getting Started
+
+Follow the [installation and launch instructions](docs/setup.md#quick-start) to run SetSync in Xcode. No hosted backend is currently deployed.
+
+## Team
+
+| Name | GitHub |
+| --- | --- |
+| Abhinav Ramanathan | [abhinav03ram](https://github.com/abhinav03ram) |
+| Eshaan Nair | [eshaann](https://github.com/eshaann) |
+| Haoshen Shen | [keeeevinShen](https://github.com/keeeevinShen) |
+| Bridget Lin | [linbridget](https://github.com/linbridget) |
+| Taiki Kobayashi | [taikikob](https://github.com/taikikob) |
+
+<!-- Team photo pending: assets/team.png -->
+
+## Project Video
+
+Final project video link pending.
+
+## Documentation
+
+- [Team roster and feature ownership](docs/team-roster.md)
+- [Acceptance criteria and implementation links](docs/acceptance-criteria.md)
+- [Architecture](docs/architecture.md)
+- [API contract](docs/api-contract.md)
+- [Database schema](docs/database-schema.md)
+- [Scheduling](docs/scheduling.md)
+- [AI integration](docs/ai.md)
