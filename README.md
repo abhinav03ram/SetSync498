@@ -1,8 +1,8 @@
-# SetSync
+# UM EECS 498-002 F26 SetSync
 
-EECS 498-002 — Fall 2026, University of Michigan
-
-[🎥 Video (pending)](#project-video) · [📖 Wiki](https://github.com/abhinav03ram/SetSync498/wiki) · [📋 Agile](https://trello.com/b/ifV0Sxkp/setsync498)
+| Video | Wiki | Agile |
+|:-----:|:----:|:-----:|
+| [<img src="https://eecs441.eecs.umich.edu/img/admin/video.png" alt="Video">][video] | [<img src="https://eecs441.eecs.umich.edu/img/admin/wiki.png" alt="Wiki">][wiki] | [<img src="https://eecs441.eecs.umich.edu/img/admin/trello.png" alt="Agile">][agile] |
 
 ## Elevator Pitch
 
@@ -39,3 +39,7 @@ Final project video link pending.
 - [Database schema](docs/database-schema.md)
 - [Scheduling](docs/scheduling.md)
 - [AI integration](docs/ai.md)
+
+[video]: #project-video
+[wiki]: https://github.com/abhinav03ram/SetSync498/wiki
+[agile]: https://trello.com/b/ifV0Sxkp/setsync498
