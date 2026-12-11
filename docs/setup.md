@@ -1,4 +1,16 @@
-# Setup and deployment
+# Getting Started
+
+## Quick start
+
+1. Install Xcode with the iOS 18 or newer SDK on macOS.
+2. Clone the repository: `git clone https://github.com/abhinav03ram/SetSync498.git`.
+3. Open `ios/SetSync/SetSync.xcodeproj` in Xcode.
+4. Select the SetSync Demo scheme for the self-contained fictional festival experience and choose an iPhone simulator.
+5. Press Run (Command-R).
+
+For a physical iPhone, select the connected device and configure Xcode signing if prompted. No production backend is deployed. The demo does not require external service credentials.
+
+## Local backend (optional)
 
 Use Python 3.12 and Xcode with iOS 18+ SDK. From repository root: `cp .env.example .env`, set a random token secret, then `./scripts/setup_backend.sh --seed`, `./scripts/run_backend.sh`, and `./scripts/test_backend.sh`. API: http://127.0.0.1:8000/docs. Assets: /assets. Seed password is demo-password for four example.com fictional users; do not seed production. Tests use temporary databases and a separate secret.
 
