@@ -6,7 +6,7 @@
 
 ![SetSync elevator pitch showing the My Plan and Group Plan festival schedules](assets/elevator-pitch.png)
 
-![SetSync team roster with names, uniqnames, technical strengths, and project roles](assets/team.png)
+![Meet the SetSync team and see each member’s project focus](assets/team.png)
 
 # SetSync
 
