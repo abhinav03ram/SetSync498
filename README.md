@@ -6,6 +6,8 @@
 
 ![SetSync elevator pitch showing the My Plan and Group Plan festival schedules](assets/elevator-pitch.png)
 
+![SetSync team roster with names, uniqnames, technical strengths, and project roles](assets/team.png)
+
 # SetSync
 
 SetSync is a native iOS festival planner that helps friends build shared and personal schedules around their favorite artists, set times, stage walks, and breaks.
@@ -69,8 +71,6 @@ Open the [local API documentation](http://127.0.0.1:8000/docs) after the server 
 | Haoshen Shen | [keeeevinShen](https://github.com/keeeevinShen) |
 | Bridget Lin | [linbridget](https://github.com/linbridget) |
 | Taiki Kobayashi | [taikikob](https://github.com/taikikob) |
-
-<!-- Team photo pending: assets/team.png -->
 
 ## Project Video
 
