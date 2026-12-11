@@ -8,7 +8,7 @@ EECS 498-002 — Fall 2026, University of Michigan
 
 SetSync helps festival-goers coordinate with friends, balance competing artist preferences, and build feasible shared and individual schedules. It combines schedule optimization with natural-language planning requests, conflict explanations, meetup coordination, and offline access.
 
-<!-- Final elevator-pitch graphic pending. -->
+![SetSync elevator pitch showing the My Plan and Group Plan festival schedules](assets/elevator-pitch.png)
 
 ## Getting Started
 
