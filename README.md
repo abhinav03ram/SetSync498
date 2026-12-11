@@ -76,7 +76,7 @@ Open the [local API documentation](http://127.0.0.1:8000/docs) after the server 
 
 ## Project Video
 
-Final project video link pending.
+[Watch the SetSync project video][video]
 
 ## Documentation
 
@@ -88,6 +88,6 @@ Final project video link pending.
 - [Scheduling](docs/scheduling.md)
 - [AI integration](docs/ai.md)
 
-[video]: #project-video
+[video]: https://youtu.be/2Z9MvhTX5cA
 [wiki]: https://github.com/abhinav03ram/SetSync498/wiki
 [agile]: https://trello.com/b/ifV0Sxkp/setsync498
