@@ -1,23 +1,25 @@
 # Team Roster and Feature Ownership
 
-The team selected constant grading ([Trello grading decision](https://trello.com/c/pxlJbBmY)). Primary card ownership below follows the final Trello export; PR authorship is listed separately because implementation was collaborative. Each linked card contains its acceptance criterion and pinned source links. Card ownership does not establish exclusive authorship of every linked line.
+After discussion, we have decided to use a constant grading scheme for our project. [Trello grading decision](https://trello.com/c/pxlJbBmY)
+
+Card assignments follow the [Trello export](https://trello.com/b/ifV0Sxkp/setsync498). See [acceptance criteria and implementation evidence](acceptance-criteria.md) for the board’s criteria and pinned code links.
 
 ## Abhinav Ramanathan ([abhinav03ram](https://github.com/abhinav03ram))
 
-- [#2 Add festival performances](https://trello.com/c/rBvkQUXt)
-- [#7 Update or delete festival performances](https://trello.com/c/xGjJy296)
-- [#8 Search festival performances](https://trello.com/c/yrIilYxB)
+- [#2 User Manual Festival Input/Edit: Add festival performances](https://trello.com/c/rBvkQUXt)
+- [#8 User Manual Festival Input/Edit: Search festival performances](https://trello.com/c/yrIilYxB)
+- [#7 User Manual Festival Input/Edit: Update or delete festival performances](https://trello.com/c/xGjJy296)
 - [#9 Collect artist preferences](https://trello.com/c/w3of3q1N)
-- [#23 Create Individual Schedule](https://trello.com/c/y26f4Fi7)
 - [#24 Offline Schedule and Reunion Map](https://trello.com/c/UTsvWS5V)
+- [#23 Create Individual Schedule](https://trello.com/c/y26f4Fi7)
 
 Merged implementation PRs: [#1](https://github.com/abhinav03ram/SetSync498/pull/1), [#6](https://github.com/abhinav03ram/SetSync498/pull/6), [#7](https://github.com/abhinav03ram/SetSync498/pull/7), [#8](https://github.com/abhinav03ram/SetSync498/pull/8), [#9](https://github.com/abhinav03ram/SetSync498/pull/9).
 
 ## Eshaan Nair ([eshaann](https://github.com/eshaann))
 
-- [#1 Create Groups](https://trello.com/c/PRoaEcfm)
-- [#5 Manage Group Invitations](https://trello.com/c/9QXtwgsp)
-- [#6 Remove group member](https://trello.com/c/4X3WK1io)
+- [#1 Enable Group Feature: Create Groups](https://trello.com/c/PRoaEcfm)
+- [#5 Enable Group Feature: Manage Group Invitations](https://trello.com/c/9QXtwgsp)
+- [#6 Enable Group Feature: Remove group member](https://trello.com/c/4X3WK1io)
 - [#22 Search and Filter](https://trello.com/c/4L6iu7V8)
 - [#29 Modify Schedules](https://trello.com/c/oTz2QwPp)
 
@@ -43,10 +45,13 @@ Merged implementation PRs: [#4](https://github.com/abhinav03ram/SetSync498/pull/
 
 ## Taiki Kobayashi ([taikikob](https://github.com/taikikob))
 
-- [#3 Modify artist preferences](https://trello.com/c/8CJ2FOyM)
-- [#10 Store artist priorities](https://trello.com/c/pzsYN4D3)
+- [#10 Manage Artist Preferences: Store artist priorities](https://trello.com/c/pzsYN4D3)
 - [#16 Import from Spotify](https://trello.com/c/Unz4WZj6)
 - [#21 View Lineup Information](https://trello.com/c/A8WDuVh5)
 - [#30 Rest & Pacing Optimization](https://trello.com/c/q55ZXWHB)
 
 Merged implementation PRs: [#3](https://github.com/abhinav03ram/SetSync498/pull/3), [#22](https://github.com/abhinav03ram/SetSync498/pull/22), [#23](https://github.com/abhinav03ram/SetSync498/pull/23).
+
+## Archived assignments
+
+- [#20 Collect Artist Preferences](https://trello.com/c/Zq0WbTie) · Eshaan Nair · Project Backlog
